@@ -1,5 +1,9 @@
 use std::any::Any;
 
+pub(crate) use self::async_streaming::{AsyncContent, ChunkOutput, OutputPiece, collect_output};
+pub use self::async_streaming::{
+    AsyncStreamingHandler, AsyncStreamingHandlerSink, async_streaming,
+};
 pub(crate) use self::mutations::{Mutations, StringChunk};
 pub(crate) use self::text_decoder::TextDecoder;
 pub(crate) use self::text_encoder::{IncompleteUtf8Resync, TextEncoder};
@@ -82,6 +86,7 @@ macro_rules! impl_user_data {
 }
 
 #[macro_use]
+mod async_streaming;
 mod mutations;
 
 mod bail_out;

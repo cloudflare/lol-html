@@ -58,6 +58,10 @@ impl TextEncoder {
         }
     }
 
+    pub fn encoding(&self) -> &'static Encoding {
+        self.encoder.encoding()
+    }
+
     /// This is more efficient than `Bytes::from_str`, because it can output non-UTF-8/non-ASCII encodings
     /// without heap allocations.
     /// It also avoids methods that have UB: <https://github.com/hsivonen/encoding_rs/issues/79>

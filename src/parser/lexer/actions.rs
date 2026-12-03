@@ -63,13 +63,13 @@ impl<S: LexemeSink> StateMachineActions for Lexer<S> {
     #[inline(never)]
     fn emit_current_token(&mut self, context: &mut ParserContext<S>, input: &[u8]) -> ActionResult {
         let token = self.current_non_tag_content_token.take();
-        let lexeme = self.create_lexeme_with_raw_inclusive(
+        let mut lexeme = self.create_lexeme_with_raw_inclusive(
             context.previously_consumed_byte_count,
             input,
             token,
         );
 
-        self.emit_lexeme(context, &lexeme)
+        self.emit_resumable_lexeme(context, &mut lexeme)
     }
 
     #[inline(never)]
@@ -105,7 +105,7 @@ impl<S: LexemeSink> StateMachineActions for Lexer<S> {
             *ns = context.tree_builder_simulator.take_element_namespace();
         }
 
-        match self.emit_tag_lexeme(context, &lexeme)? {
+        match self.emit_tag_lexeme(context, &mut lexeme)? {
             ParserDirective::Lex => Ok(()),
             ParserDirective::WherePossibleScanForTagsOnly => self.change_parser_directive(
                 self.lexeme_start,
@@ -122,13 +122,13 @@ impl<S: LexemeSink> StateMachineActions for Lexer<S> {
         input: &[u8],
     ) -> ActionResult {
         let token = self.current_non_tag_content_token.take();
-        let lexeme = self.create_lexeme_with_raw_exclusive(
+        let mut lexeme = self.create_lexeme_with_raw_exclusive(
             context.previously_consumed_byte_count,
             input,
             token,
         );
 
-        self.emit_lexeme(context, &lexeme)?;
+        self.emit_resumable_lexeme(context, &mut lexeme)?;
         self.emit_eof(context, input)
     }
 

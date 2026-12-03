@@ -9,9 +9,16 @@ use crate::parser::{
 };
 use crate::rewritable_units::TextDecoder;
 use crate::rewritable_units::ToTokenResult;
-use crate::rewritable_units::{BailOut, DocumentEnd, Serialize, ToToken, Token, TokenCaptureFlags};
+use crate::rewritable_units::{BailOut, DocumentEnd, ToToken, Token, TokenCaptureFlags};
 use crate::rewriter::RewritingError;
 use encoding_rs::Encoding;
+use std::marker::PhantomData;
+
+use super::dispatch_mode::{DispatchMode, SyncMode};
+
+mod async_completion;
+
+pub(crate) use self::async_completion::AsyncDispatcher;
 
 pub(crate) struct AuxStartTagInfo<'i> {
     pub input: &'i Bytes<'i>,
@@ -78,8 +85,11 @@ impl<F: FnMut(&[u8])> OutputSink for F {
 }
 
 // Pub only for integration tests
-pub struct Dispatcher<C, O> {
+/// `M` selects whether content handlers always run inside the parsing loop ([`SyncMode`])
+/// or may be deferred to the async driver ([`super::dispatch_mode::AsyncMode`]).
+pub struct Dispatcher<C, O, M = SyncMode> {
     delegate: DispatcherDelegate<C, O>,
+    mode: PhantomData<M>,
     text_decoder: TextDecoder,
     last_text_type: TextType,
     got_flags_from_hint: bool,
@@ -167,18 +177,23 @@ where
     }
 
     #[inline]
-    fn token_produced(&mut self, mut token: Token<'_>) -> Result<(), RewritingError> {
+    fn token_produced<M: DispatchMode<C, O>>(
+        &mut self,
+        mut token: Token<'_>,
+    ) -> Result<(), RewritingError> {
         trace!(@output token);
 
         self.transform_controller.handle_token(&mut token)?;
 
         if self.emission_enabled {
-            token.into_bytes(&mut |c| self.output_sink.handle_chunk(c))?;
+            M::serialize(token, &mut self.output_sink)?;
         }
         Ok(())
     }
 
-    fn text_token_produced(
+    /// Runs the text handlers on a decoded text chunk and outputs it, unless the dispatch
+    /// mode `M` says it has to be queued for the async driver.
+    fn text_token_produced<M: DispatchMode<C, O>>(
         &mut self,
         text: &str,
         encoding: &'static Encoding,
@@ -186,20 +201,25 @@ where
         is_last_in_node: bool,
         source_location: SourceLocation,
     ) -> Result<(), RewritingError> {
-        let mut token = Token::TextChunk(TextChunk::new(
-            text,
-            text_type,
-            is_last_in_node,
-            encoding,
-            source_location,
-        ));
+        let text = TextChunk::new(text, text_type, is_last_in_node, encoding, source_location);
+
+        if M::must_queue_text(&self.transform_controller, &self.output_sink) {
+            return M::queue_text(
+                &self.transform_controller,
+                &mut self.output_sink,
+                text,
+                self.emission_enabled,
+            );
+        }
+
+        let mut token = Token::TextChunk(text);
 
         trace!(@output token);
 
         self.transform_controller.handle_token(&mut token)?;
 
         if self.emission_enabled {
-            token.into_bytes(&mut |c| self.output_sink.handle_chunk(c))?;
+            M::serialize(token, &mut self.output_sink)?;
         }
         Ok(())
     }
@@ -210,10 +230,11 @@ where
     }
 }
 
-impl<C, O> Dispatcher<C, O>
+impl<C, O, M> Dispatcher<C, O, M>
 where
     C: TransformController,
     O: OutputSink,
+    M: DispatchMode<C, O>,
 {
     #[inline]
     pub fn new(
@@ -239,6 +260,7 @@ where
             got_flags_from_hint: false,
             pending_element_aux_info_req: None,
             next_encoding,
+            mode: PhantomData,
         }
     }
 
@@ -257,10 +279,28 @@ where
     where
         Lexeme<'i, T>: ToToken,
     {
+        // NOTE: `to_token` clears the `NEXT_*_TAG` flag of the tag it captures. A suspended
+        // lexeme is converted again by the async driver, so the flags must be restored.
+        let capture_flags_before = self.delegate.capture_flags;
+
         match lexeme.to_token(&mut self.delegate.capture_flags, self.encoding.get()) {
             ToTokenResult::Token(token) => {
+                if M::must_suspend_for(
+                    &self.delegate.transform_controller,
+                    &self.delegate.output_sink,
+                    &token,
+                ) {
+                    drop(token);
+                    self.delegate.capture_flags = capture_flags_before;
+                    self.delegate.emit_chunk_before_lexeme(lexeme);
+
+                    // NOTE: the lexer turns this into a suspension right after the lexeme;
+                    // the async driver finishes it with `finish_suspended()`.
+                    return Err(Box::new(ActionError::SuspendRequested));
+                }
+
                 self.delegate.emit_chunk_before_lexeme(lexeme);
-                self.delegate.token_produced(token)?;
+                self.delegate.token_produced::<M>(token)?;
                 self.delegate.consume_lexeme(lexeme);
                 // handler for <meta charset> may have changed encoding
                 self.flush_encoding_change();
@@ -272,7 +312,7 @@ where
                     lexeme.spanned(),
                     false,
                     &mut |text, is_last, encoding, source_location| {
-                        self.delegate.text_token_produced(
+                        self.delegate.text_token_produced::<M>(
                             text,
                             encoding,
                             self.last_text_type,
@@ -393,7 +433,7 @@ where
     fn flush_pending_captured_text(&mut self) -> Result<(), RewritingError> {
         self.text_decoder
             .flush_pending(&mut |text, is_last, encoding, source_location| {
-                self.delegate.text_token_produced(
+                self.delegate.text_token_produced::<M>(
                     text,
                     encoding,
                     self.last_text_type,
@@ -436,10 +476,12 @@ where
     ///
     /// [`flush_for_bail_out()`]: Self::flush_for_bail_out
     pub fn run_bail_out_handlers(&mut self, error: &RewritingError) {
-        let mut bail_out = BailOut::new(&mut self.delegate.output_sink, self.encoding.get());
-        self.delegate
-            .transform_controller
-            .handle_bail_out(error, &mut bail_out);
+        let encoding = self.encoding.get();
+        let controller = &mut self.delegate.transform_controller;
+
+        M::with_bail_out_sink(&mut self.delegate.output_sink, |sink| {
+            controller.handle_bail_out(error, &mut BailOut::new(sink, encoding));
+        });
     }
 
     pub fn finish(&mut self, input: &[u8]) -> Result<(), RewritingError> {
@@ -447,10 +489,11 @@ where
     }
 }
 
-impl<C, O> LexemeSink for Dispatcher<C, O>
+impl<C, O, M> LexemeSink for Dispatcher<C, O, M>
 where
     C: TransformController,
     O: OutputSink,
+    M: DispatchMode<C, O>,
 {
     fn handle_tag(&mut self, lexeme: &TagLexeme<'_>) -> ActionResult<ParserDirective> {
         // NOTE: flush pending text before reporting tag to the transform controller.
@@ -490,10 +533,11 @@ where
     }
 }
 
-impl<C, O> TagHintSink for Dispatcher<C, O>
+impl<C, O, M> TagHintSink for Dispatcher<C, O, M>
 where
     C: TransformController,
     O: OutputSink,
+    M: DispatchMode<C, O>,
 {
     fn handle_start_tag_hint(
         &mut self,
@@ -538,9 +582,10 @@ where
     }
 }
 
-impl<C, O> ParserOutputSink for Dispatcher<C, O>
+impl<C, O, M> ParserOutputSink for Dispatcher<C, O, M>
 where
     C: TransformController,
     O: OutputSink,
+    M: DispatchMode<C, O>,
 {
 }

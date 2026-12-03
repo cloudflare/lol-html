@@ -75,6 +75,72 @@ impl<'i, T> Lexeme<'i, T> {
     pub fn raw(&self) -> Bytes<'_> {
         self.input.slice(self.raw_range())
     }
+
+    /// Detaches the lexeme from its input so it can outlive the parsing loop while the
+    /// parser is suspended, leaving `placeholder` as the outline of `self` (which is only
+    /// dropped afterwards). The outline is moved, not cloned, so memory charged for its
+    /// attribute buffer stays charged until the lexeme is finished.
+    ///
+    /// Takes `&mut self` rather than `self` so the emitting functions in the lexer pass
+    /// lexemes by reference: a conditional move out of them costs drop flags and copies
+    /// on the hot path.
+    #[cold]
+    pub(in crate::parser) fn detach(&mut self, placeholder: T) -> DetachedLexeme<T> {
+        DetachedLexeme {
+            previously_consumed_byte_count: self.previously_consumed_byte_count,
+            raw_range: self.raw_range,
+            token_outline: std::mem::replace(&mut self.token_outline, placeholder),
+        }
+    }
+}
+
+/// A [`Lexeme`] without its input, kept while the parser is suspended.
+///
+/// The ranges inside it are relative to the input slice the lexeme was produced from, so
+/// [`DetachedLexeme::attach()`] must be given that same slice (the one passed to the
+/// `Parser::parse*` call that suspended).
+pub(crate) struct DetachedLexeme<T> {
+    previously_consumed_byte_count: usize,
+    raw_range: Range,
+    token_outline: T,
+}
+
+impl<T> DetachedLexeme<T> {
+    /// Rebuilds the lexeme over `input`.
+    ///
+    /// Returns `None` if `input` is too short to contain the lexeme, i.e. it isn't the
+    /// slice the lexeme was produced from.
+    pub fn attach(self, input: &[u8]) -> Option<Lexeme<'_, T>> {
+        (self.raw_range.end <= input.len()).then(|| {
+            Lexeme::new(
+                self.previously_consumed_byte_count,
+                Bytes::new(input),
+                self.token_outline,
+                self.raw_range,
+            )
+        })
+    }
+}
+
+/// The lexeme the parser was suspended on. See `Parser::take_suspended_lexeme()`.
+pub(crate) enum SuspendedLexeme {
+    Tag(DetachedLexeme<TagTokenOutline>),
+    NonTagContent(DetachedLexeme<Option<NonTagContentTokenOutline>>),
+}
+
+impl DetachedLexeme<Option<NonTagContentTokenOutline>> {
+    /// Whether the lexer can resume from a bookmark right after this lexeme.
+    ///
+    /// Only comments and doctypes qualify: they are always followed by the data state.
+    /// After text the lexer may be in a state that a bookmark can't express (e.g. the
+    /// script-data-double-escaped less-than-sign state), and after raw CDATA markup the
+    /// text type is switched only once the emission returns.
+    pub(in crate::parser) const fn is_resumable_after(&self) -> bool {
+        matches!(
+            self.token_outline,
+            Some(NonTagContentTokenOutline::Comment(_) | NonTagContentTokenOutline::Doctype(_))
+        )
+    }
 }
 
 impl<T: Debug> Debug for Lexeme<'_, T> {
