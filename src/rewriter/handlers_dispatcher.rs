@@ -1,8 +1,18 @@
 use super::ElementDescriptor;
+use super::handler_family::{
+    CommentSlot, DoctypeSlot, ElementSlot, EndSlot, Handler, HandlerFamily, TextSlot,
+};
 use super::settings::*;
-use crate::rewritable_units::{DocumentEnd, Element, StartTag, Token, TokenCaptureFlags};
+use crate::rewritable_units::{
+    DocumentEnd, Element, EndTagHandlers, StartTag, Token, TokenCaptureFlags,
+};
 use crate::selectors_vm::{MatchId, MatchInfo};
+use std::convert::Infallible;
 use std::num::NonZero;
+
+mod async_dispatch;
+
+pub(crate) use self::async_dispatch::ActiveTextHandlers;
 
 #[derive(Copy, Clone, Default, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct SelectorHandlersLocator {
@@ -18,35 +28,54 @@ fn locator_to_idx(locator: Locator) -> usize {
     (locator.get() - 1) as usize
 }
 
-struct HandlerVecItem<H> {
-    handler: H,
+/// The error of a sync dispatch that reached an async handler. The async rewriter
+/// suspends parsing whenever an async handler is active, so this is an internal error.
+#[cold]
+fn async_handler_called_synchronously() -> HandlerError {
+    debug_assert!(false, "async handler called synchronously");
+    "internal error: async handler called synchronously".into()
+}
+
+pub(crate) type HandlerError = Box<dyn std::error::Error + Send + Sync + 'static>;
+
+struct HandlerVecItem<S, A> {
+    handler: Handler<S, A>,
     user_count: u32,
 }
 
-struct HandlerVec<H> {
-    items: Vec<HandlerVecItem<H>>,
+/// Handlers of one kind, each active while it has users (e.g. matched open elements).
+///
+/// With `A = Infallible` (sync rewriters) all the async bookkeeping is optimized out.
+struct HandlerVec<S, A = Infallible> {
+    items: Vec<HandlerVecItem<S, A>>,
     /// Sum of the items' `user_count`s.
     user_count: u32,
+    /// Sum of the `user_count`s of the async items.
+    async_user_count: u32,
 }
 
-impl<H> Default for HandlerVec<H> {
+impl<S, A> Default for HandlerVec<S, A> {
     fn default() -> Self {
         Self {
             items: Vec::default(),
             user_count: 0,
+            async_user_count: 0,
         }
     }
 }
 
-impl<H> HandlerVec<H> {
+impl<S, A> HandlerVec<S, A> {
     #[inline]
-    pub fn push(&mut self, handler: H, always_active: bool) -> Option<Locator> {
+    pub fn push(&mut self, handler: Handler<S, A>, always_active: bool) -> Option<Locator> {
         let item = HandlerVecItem {
-            handler,
             user_count: u32::from(always_active),
+            handler,
         };
 
         self.user_count += item.user_count;
+        if item.handler.is_async() {
+            self.async_user_count += item.user_count;
+        }
         self.items.push(item);
 
         let locator = self.items.len().try_into().ok().and_then(NonZero::new);
@@ -62,6 +91,9 @@ impl<H> HandlerVec<H> {
         };
         item.user_count += 1;
         self.user_count += 1;
+        if item.handler.is_async() {
+            self.async_user_count += 1;
+        }
     }
 
     #[inline]
@@ -74,6 +106,9 @@ impl<H> HandlerVec<H> {
         debug_assert!(self.user_count > 0);
         item.user_count -= 1;
         self.user_count -= 1;
+        if item.handler.is_async() {
+            self.async_user_count -= 1;
+        }
     }
 
     #[inline]
@@ -81,14 +116,23 @@ impl<H> HandlerVec<H> {
         self.user_count > 0
     }
 
+    /// Whether an active handler is async, so dispatching to them must be async.
+    #[inline]
+    pub const fn has_active_async(&self) -> bool {
+        self.async_user_count > 0
+    }
+
     #[inline]
     pub fn for_each_active(
         &mut self,
-        mut cb: impl FnMut(&mut H) -> HandlerResult,
+        mut cb: impl FnMut(&mut S) -> HandlerResult,
     ) -> HandlerResult {
         for item in &mut self.items {
             if item.user_count > 0 {
-                cb(&mut item.handler)?;
+                match &mut item.handler {
+                    Handler::Sync(handler) => cb(handler)?,
+                    Handler::Async(_) => return Err(async_handler_called_synchronously()),
+                }
             }
         }
 
@@ -98,12 +142,19 @@ impl<H> HandlerVec<H> {
     #[inline]
     pub fn do_for_each_active_and_deactivate(
         &mut self,
-        mut cb: impl FnMut(&mut H) -> HandlerResult,
+        mut cb: impl FnMut(&mut S) -> HandlerResult,
     ) -> HandlerResult {
         for item in &mut self.items {
             if item.user_count > 0 {
-                cb(&mut item.handler)?;
+                match &mut item.handler {
+                    Handler::Sync(handler) => cb(handler)?,
+                    Handler::Async(_) => return Err(async_handler_called_synchronously()),
+                }
+
                 self.user_count -= item.user_count;
+                if item.handler.is_async() {
+                    self.async_user_count -= item.user_count;
+                }
                 item.user_count = 0;
             }
         }
@@ -113,50 +164,116 @@ impl<H> HandlerVec<H> {
 
     pub fn do_for_each_active_and_remove_tail(
         &mut self,
-        mut cb: impl FnMut(H) -> HandlerResult,
+        mut cb: impl FnMut(S) -> HandlerResult,
     ) -> HandlerResult {
-        if !self.has_active() {
-            return Ok(());
-        }
-
-        // Keep the inactive prefix (open elements). Counting user_count down from the back stops
-        // at the first active item, so the prefix isn't rescanned on every end tag.
-        let mut remaining = self.user_count;
-        let first = self.items.iter().rposition(|item| {
-            remaining -= item.user_count;
-            remaining == 0
-        });
-
-        if let Some(first) = first {
-            // Every user is in the tail, which is drained even if cb errs or panics.
-            self.user_count = 0;
-            // Must drop everything after, as remove() would change indexes anyway, breaking locators.
-            // rev() is for backwards-compat with previous implementation.
-            for item in self.items.drain(first..).rev() {
-                if item.user_count > 0 {
-                    cb(item.handler)?;
-                }
+        for handler in self.drain_active_tail() {
+            match handler {
+                Handler::Sync(handler) => cb(handler)?,
+                Handler::Async(_) => return Err(async_handler_called_synchronously()),
             }
         }
-        debug_assert_eq!(self.user_count, 0);
+
         Ok(())
+    }
+
+    /// Removes the tail of the items that starts at the first active one, and returns the
+    /// active handlers of the tail, last first. The inactive prefix (handlers of open
+    /// elements) is kept, so locators into it stay valid.
+    ///
+    /// The tail is removed even if the returned iterator isn't exhausted (e.g. a handler
+    /// failed): dropping it drops the remaining handlers uncalled, as `Vec::drain` does.
+    fn drain_active_tail(&mut self) -> impl Iterator<Item = Handler<S, A>> + '_ {
+        // Counting user_count down from the back stops at the first active item, so the
+        // prefix isn't rescanned on every end tag.
+        let mut remaining = self.user_count;
+        let first = if self.has_active() {
+            self.items.iter().rposition(|item| {
+                remaining -= item.user_count;
+                remaining == 0
+            })
+        } else {
+            None
+        };
+
+        // Every user is in the tail.
+        if first.is_some() {
+            self.user_count = 0;
+            self.async_user_count = 0;
+        }
+
+        // Must drop everything after, as remove() would change indexes anyway, breaking locators.
+        // rev() is for backwards-compat with previous implementation.
+        let first = first.unwrap_or(self.items.len());
+        self.items
+            .drain(first..)
+            .rev()
+            .filter(|item| item.user_count > 0)
+            .map(|item| item.handler)
     }
 }
 
-pub(crate) struct ContentHandlersDispatcher<'h, H: HandlerTypes> {
-    doctype_handlers: HandlerVec<H::DoctypeHandler<'h>>,
-    comment_handlers: HandlerVec<H::CommentHandler<'h>>,
-    text_handlers: HandlerVec<H::TextHandler<'h>>,
-    end_tag_handlers: HandlerVec<H::EndTagHandler<'static>>,
-    element_handlers: HandlerVec<H::ElementHandler<'h>>,
-    end_handlers: HandlerVec<H::EndHandler<'h>>,
+/// Element content handlers in the form the dispatcher stores them.
+pub(crate) struct SelectorHandlerSlots<'h, F: HandlerFamily> {
+    pub element: Option<ElementSlot<'h, F>>,
+    pub comments: Option<CommentSlot<'h, F>>,
+    pub text: Option<TextSlot<'h, F>>,
+}
+
+impl<'h, F: HandlerFamily> From<ElementContentHandlers<'h, F::Types>>
+    for SelectorHandlerSlots<'h, F>
+{
+    #[inline]
+    fn from(handlers: ElementContentHandlers<'h, F::Types>) -> Self {
+        Self {
+            element: handlers.element.map(Handler::Sync),
+            comments: handlers.comments.map(Handler::Sync),
+            text: handlers.text.map(Handler::Sync),
+        }
+    }
+}
+
+/// Document content handlers in the form the dispatcher stores them.
+pub(crate) struct DocumentHandlerSlots<'h, F: HandlerFamily> {
+    pub doctype: Option<DoctypeSlot<'h, F>>,
+    pub comments: Option<CommentSlot<'h, F>>,
+    pub text: Option<TextSlot<'h, F>>,
+    pub end: Option<EndSlot<'h, F>>,
+}
+
+impl<'h, F: HandlerFamily> From<DocumentContentHandlers<'h, F::Types>>
+    for DocumentHandlerSlots<'h, F>
+{
+    #[inline]
+    fn from(handlers: DocumentContentHandlers<'h, F::Types>) -> Self {
+        Self {
+            doctype: handlers.doctype.map(Handler::Sync),
+            comments: handlers.comments.map(Handler::Sync),
+            text: handlers.text.map(Handler::Sync),
+            end: handlers.end.map(Handler::Sync),
+        }
+    }
+}
+
+type Types<F> = <F as HandlerFamily>::Types;
+
+pub(crate) struct ContentHandlersDispatcher<'h, F: HandlerFamily> {
+    doctype_handlers:
+        HandlerVec<<Types<F> as HandlerTypes>::DoctypeHandler<'h>, F::AsyncDoctype<'h>>,
+    comment_handlers:
+        HandlerVec<<Types<F> as HandlerTypes>::CommentHandler<'h>, F::AsyncComment<'h>>,
+    text_handlers: HandlerVec<<Types<F> as HandlerTypes>::TextHandler<'h>, F::AsyncText<'h>>,
+    end_tag_handlers:
+        HandlerVec<<Types<F> as HandlerTypes>::EndTagHandler<'static>, F::AsyncEndTag>,
+    element_handlers:
+        HandlerVec<<Types<F> as HandlerTypes>::ElementHandler<'h>, F::AsyncElement<'h>>,
+    end_handlers: HandlerVec<<Types<F> as HandlerTypes>::EndHandler<'h>, F::AsyncEnd<'h>>,
     next_element_can_have_content: bool,
     matched_elements_with_removed_content: usize,
     /// Dense index by match_id
     locators: Vec<SelectorHandlersLocator>,
 }
 
-impl<H: HandlerTypes> Default for ContentHandlersDispatcher<'_, H> {
+impl<F: HandlerFamily> Default for ContentHandlersDispatcher<'_, F> {
     fn default() -> Self {
         ContentHandlersDispatcher {
             doctype_handlers: Default::default(),
@@ -172,9 +289,9 @@ impl<H: HandlerTypes> Default for ContentHandlersDispatcher<'_, H> {
     }
 }
 
-impl<'h, H: HandlerTypes> ContentHandlersDispatcher<'h, H> {
+impl<'h, F: HandlerFamily> ContentHandlersDispatcher<'h, F> {
     #[inline]
-    pub fn add_document_content_handlers(&mut self, handlers: DocumentContentHandlers<'h, H>) {
+    pub fn add_document_content_handlers(&mut self, handlers: DocumentHandlerSlots<'h, F>) {
         if let Some(handler) = handlers.doctype {
             self.doctype_handlers.push(handler, true);
         }
@@ -195,7 +312,7 @@ impl<'h, H: HandlerTypes> ContentHandlersDispatcher<'h, H> {
     #[inline]
     pub fn add_selector_associated_handlers(
         &mut self,
-        handlers: ElementContentHandlers<'h, H>,
+        handlers: SelectorHandlerSlots<'h, F>,
     ) -> MatchId {
         let match_id = self.locators.len() as MatchId;
         self.locators.push(SelectorHandlersLocator {
@@ -267,16 +384,56 @@ impl<'h, H: HandlerTypes> ContentHandlersDispatcher<'h, H> {
         }
     }
 
+    /// Wraps the start tag for the element handlers, removing it if it is inside removed
+    /// content. Followed by the element handlers and [`Self::finish_element()`].
+    #[inline]
+    fn start_element<'r, 't>(&self, start_tag: &'r mut StartTag<'t>) -> Element<'r, 't, Types<F>> {
+        if self.matched_elements_with_removed_content > 0 {
+            start_tag.remove();
+        }
+
+        Element::new(start_tag, self.next_element_can_have_content)
+    }
+
+    /// Records what the element handlers asked for an element that can have content:
+    /// whether to remove its content, and the handlers for its end tag (from
+    /// `Element::into_end_tag_handlers()`).
+    ///
+    /// Takes these results rather than the element: callers consume the element in
+    /// place, because moving it into a call costs ~20 instructions per element.
+    ///
+    /// Sync-only families reject async end tag handlers (see
+    /// [`HandlerFamily::async_end_tag_slot()`]).
+    #[inline]
+    fn finish_element(
+        &mut self,
+        elem_desc: &mut ElementDescriptor,
+        remove_content: bool,
+        (sync, async_handlers): EndTagHandlers<Types<F>>,
+    ) -> HandlerResult {
+        if remove_content {
+            elem_desc.remove_content = true;
+            self.matched_elements_with_removed_content += 1;
+        }
+
+        let slot = match async_handlers {
+            None => sync.map(Handler::Sync),
+            Some(async_handlers) => Some(F::async_end_tag_slot(sync, async_handlers.into_vec())?),
+        };
+
+        if let Some(slot) = slot {
+            elem_desc.end_tag_handler_idx = self.end_tag_handlers.push(slot, false);
+        }
+
+        Ok(())
+    }
+
     pub fn handle_start_tag(
         &mut self,
         start_tag: &mut StartTag<'_>,
         current_element_data: Option<&mut ElementDescriptor>,
     ) -> HandlerResult {
-        if self.matched_elements_with_removed_content > 0 {
-            start_tag.remove();
-        }
-
-        let mut element = Element::new(start_tag, self.next_element_can_have_content);
+        let mut element = self.start_element(start_tag);
 
         self.element_handlers
             .do_for_each_active_and_deactivate(|h| h(&mut element))?;
@@ -284,15 +441,9 @@ impl<'h, H: HandlerTypes> ContentHandlersDispatcher<'h, H> {
         if self.next_element_can_have_content
             && let Some(elem_desc) = current_element_data
         {
-            if element.should_remove_content() {
-                elem_desc.remove_content = true;
-                self.matched_elements_with_removed_content += 1;
-            }
-
             debug_assert!(element.can_have_content());
-            if let Some(handler) = element.into_end_tag_handler() {
-                elem_desc.end_tag_handler_idx = self.end_tag_handlers.push(handler, false);
-            }
+            let remove_content = element.should_remove_content();
+            self.finish_element(elem_desc, remove_content, element.into_end_tag_handlers())?;
         }
 
         Ok(())
@@ -368,7 +519,10 @@ mod tests {
             .iter()
             .rev()
             .filter(|item| item.user_count > 0)
-            .map(|item| item.handler)
+            .map(|item| match &item.handler {
+                Handler::Sync(h) => *h,
+                Handler::Async(never) => match *never {},
+            })
             .collect();
 
         let mut called = Vec::new();
@@ -387,7 +541,7 @@ mod tests {
     fn handler_vec(counts: &[u32]) -> HandlerVec<usize> {
         let mut v = HandlerVec::default();
         for (idx, &count) in counts.iter().enumerate() {
-            v.push(idx, false);
+            v.push(Handler::Sync(idx), false);
             for _ in 0..count {
                 v.inc_user_count(locator(idx));
             }
@@ -452,7 +606,7 @@ mod tests {
                 let len = v.items.len();
                 match rand(10) {
                     0..=3 => {
-                        v.push(next_id, rand(8) == 0);
+                        v.push(Handler::Sync(next_id), rand(8) == 0);
                         next_id += 1;
                     }
                     4..=5 if len > 0 => v.inc_user_count(locator(rand(len))),

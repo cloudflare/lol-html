@@ -16,6 +16,9 @@ use lol_html::{comments, doc_comments, doc_text, element, streaming, text};
 
 include!(concat!(env!("OUT_DIR"), "/bindings.rs"));
 
+mod async_rewriter;
+pub use async_rewriter::run_async_rewriter;
+
 static ASCII_COMPATIBLE_ENCODINGS: [&Encoding; 36] = [
     BIG5,
     EUC_JP,

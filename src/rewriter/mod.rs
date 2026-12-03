@@ -1,9 +1,18 @@
+mod async_handlers;
+mod async_rewriter;
+mod async_settings;
+mod handler_family;
 mod handlers_dispatcher;
 mod rewrite_controller;
 
 #[macro_use]
 pub(crate) mod settings;
 
+pub use self::async_handlers::*;
+pub use self::async_rewriter::{AsyncHtmlRewriter, rewrite_str_async};
+pub use self::async_settings::{
+    AsyncDocumentContentHandlers, AsyncElementContentHandlers, AsyncSettings,
+};
 use self::rewrite_controller::{ElementDescriptor, HtmlRewriteController};
 pub use self::settings::*;
 use crate::base::SharedEncoding;
@@ -92,6 +101,11 @@ pub enum RewritingError {
     /// An error that was propagated from one of the content handlers.
     #[error("{0}")]
     ContentHandlerError(Box<dyn StdError + Send + Sync + 'static>),
+
+    /// An error returned by an [`AsyncOutputSink`](crate::AsyncOutputSink). Output written
+    /// before the failing chunk was accepted by the sink; nothing is retried.
+    #[error("{0}")]
+    OutputSinkError(Box<dyn StdError + Send + Sync + 'static>),
 }
 
 /// A streaming HTML rewriter.
@@ -161,36 +175,11 @@ impl<'h, O: OutputSink, H: HandlerTypes> HtmlRewriter<'h, O, H> {
     ///
     /// [`OutputSink`]: trait.OutputSink.html
     pub fn new<'s>(settings: Settings<'h, 's, H>, output_sink: O) -> Self {
-        let preallocated_parsing_buffer_size =
-            settings.memory_settings.preallocated_parsing_buffer_size;
-        let graceful_bail_out_on_memory_limit_exceeded = settings
-            .memory_settings
-            .graceful_bail_out_on_memory_limit_exceeded;
-        let graceful_bail_out_on_content_handler_error =
-            settings.graceful_bail_out_on_content_handler_error;
-        let strict = settings.strict;
-
-        let encoding = settings.encoding;
-        let next_encoding = SharedEncoding::default();
-
-        let memory_limiter =
-            SharedMemoryLimiter::new(settings.memory_settings.max_allowed_memory_usage);
-
-        let stream = TransformStream::new(TransformStreamSettings {
-            transform_controller: HtmlRewriteController::from_settings(
-                settings,
-                &memory_limiter,
-                &next_encoding,
-            ),
-            output_sink,
-            preallocated_parsing_buffer_size,
-            memory_limiter,
-            encoding,
-            next_encoding,
-            strict,
-            graceful_bail_out_on_memory_limit_exceeded,
-            graceful_bail_out_on_content_handler_error,
-        });
+        let stream = TransformStream::new(transform_stream_settings(
+            settings,
+            |_| output_sink,
+            HtmlRewriteController::from_settings,
+        ));
 
         HtmlRewriter {
             stream,
@@ -234,6 +223,42 @@ impl<O: OutputSink, H: HandlerTypes> Debug for HtmlRewriter<'_, O, H> {
     #[cold]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "HtmlRewriter")
+    }
+}
+
+/// Translates the options of `settings` for the transform stream, creating the memory
+/// limiter and the shared encoding that the output sink (`make_output_sink`) and the
+/// controller (`make_controller`, which gets `settings` itself) are built with.
+fn transform_stream_settings<'h, 's, H: HandlerTypes, C: TransformController, O: OutputSink>(
+    settings: Settings<'h, 's, H>,
+    make_output_sink: impl FnOnce(&SharedMemoryLimiter) -> O,
+    make_controller: impl FnOnce(Settings<'h, 's, H>, &SharedMemoryLimiter, &SharedEncoding) -> C,
+) -> TransformStreamSettings<C, O> {
+    let preallocated_parsing_buffer_size =
+        settings.memory_settings.preallocated_parsing_buffer_size;
+    let graceful_bail_out_on_memory_limit_exceeded = settings
+        .memory_settings
+        .graceful_bail_out_on_memory_limit_exceeded;
+    let graceful_bail_out_on_content_handler_error =
+        settings.graceful_bail_out_on_content_handler_error;
+    let strict = settings.strict;
+
+    let encoding = settings.encoding;
+    let next_encoding = SharedEncoding::default();
+
+    let memory_limiter =
+        SharedMemoryLimiter::new(settings.memory_settings.max_allowed_memory_usage);
+
+    TransformStreamSettings {
+        output_sink: make_output_sink(&memory_limiter),
+        transform_controller: make_controller(settings, &memory_limiter, &next_encoding),
+        preallocated_parsing_buffer_size,
+        memory_limiter,
+        encoding,
+        next_encoding,
+        strict,
+        graceful_bail_out_on_memory_limit_exceeded,
+        graceful_bail_out_on_content_handler_error,
     }
 }
 

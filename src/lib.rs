@@ -13,6 +13,9 @@
 //! * [`HtmlRewriter`] - a streaming HTML rewriter;
 //! * [`rewrite_str`] - one-off HTML string rewriting function.
 //!
+//! Their counterparts with `async` content handlers are [`AsyncHtmlRewriter`] and
+//! [`rewrite_str_async`].
+//!
 //! [Cloudflare Workers]: https://www.cloudflare.com/en-gb/products/cloudflare-workers/
 //! [`HtmlRewriter`]: struct.HtmlRewriter.html
 //! [`rewrite_str`]: fn.rewrite_str.html
@@ -46,8 +49,15 @@ pub use self::rewriter::{
     HandlerResult, HandlerTypes, HtmlRewriter, LocalHandlerTypes, MemorySettings,
     RewriteStrSettings, Settings, TextHandler, rewrite_str,
 };
+pub use self::rewriter::{
+    AsyncCommentHandler, AsyncCommentHandlerFn, AsyncDoctypeHandler, AsyncDoctypeHandlerFn,
+    AsyncDocumentContentHandlers, AsyncElementContentHandlers, AsyncElementHandler,
+    AsyncElementHandlerFn, AsyncEndHandler, AsyncEndHandlerFn, AsyncEndTagHandler,
+    AsyncEndTagHandlerFn, AsyncHtmlRewriter, AsyncSettings, AsyncTextHandler, AsyncTextHandlerFn,
+    HandlerFuture, rewrite_str_async,
+};
 pub use self::selectors_vm::Selector;
-pub use self::transform_stream::OutputSink;
+pub use self::transform_stream::{AsyncOutputSink, OutputSink};
 
 /// This module contains type aliases that make the [`HtmlRewriter`] safe to move between threads (have the [`Send`] bound).
 ///
@@ -96,13 +106,17 @@ pub mod errors {
 /// HTML content descriptors that can be produced and modified by a rewriter.
 pub mod html_content {
     pub use super::rewritable_units::{
-        Attribute, BailOut, Comment, ContentType, Doctype, DocumentEnd, Element, EndTag, StartTag,
-        StreamingHandler, StreamingHandlerSink, TextChunk, UserData,
+        AsyncStreamingHandler, AsyncStreamingHandlerSink, Attribute, BailOut, Comment, ContentType,
+        Doctype, DocumentEnd, Element, EndTag, StartTag, StreamingHandler, StreamingHandlerSink,
+        TextChunk, UserData, async_streaming,
     };
 
     pub use super::base::SourceLocation;
     pub use super::html::TextType;
 }
+
+#[cfg(test)]
+mod test_corpus;
 
 #[cfg(any(test, feature = "_integration_test"))]
 pub mod test_utils {

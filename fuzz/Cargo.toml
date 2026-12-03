@@ -21,5 +21,9 @@ path = "fuzz_targets/fuzz_c_api.rs"
 name = "fuzz_rewriter"
 path = "fuzz_targets/fuzz_rewriter.rs"
 
+[[bin]]
+name = "fuzz_async_rewriter"
+path = "fuzz_targets/fuzz_async_rewriter.rs"
+
 [profile.dev]
 opt-level=3

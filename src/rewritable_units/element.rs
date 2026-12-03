@@ -5,7 +5,7 @@ use super::{
 };
 use crate::HandlerResult;
 use crate::base::{BytesCow, SourceLocation};
-use crate::rewriter::{HandlerTypes, LocalHandlerTypes};
+use crate::rewriter::{AsyncEndTagHandler, HandlerTypes, LocalHandlerTypes};
 use encoding_rs::Encoding;
 use std::any::Any;
 use std::borrow::Cow;
@@ -38,6 +38,12 @@ pub enum TagNameError {
     UnencodableCharacter,
 }
 
+/// The end tag handlers of an element: see `Element::into_end_tag_handlers()`.
+pub(crate) type EndTagHandlers<H> = (
+    Option<<H as HandlerTypes>::EndTagHandler<'static>>,
+    Option<Box<[AsyncEndTagHandler<'static>]>>,
+);
+
 /// An HTML element rewritable unit.
 ///
 /// Exposes API for examination and modification of a parsed HTML element.
@@ -46,6 +52,11 @@ pub struct Element<'rewriter, 'input_token, H: HandlerTypes = LocalHandlerTypes>
     end_tag_mutations: Option<Mutations>,
     modified_end_tag_name: Option<Box<[u8]>>,
     end_tag_handlers: Vec<H::EndTagHandler<'static>>,
+    /// Run after `end_tag_handlers`; only by the async rewriter. A boxed slice rather
+    /// than a `Vec`, so the sync rewriters, which never use it, only move and drop a null
+    /// pointer per element (a `Vec` here measurably slows down rewriting); adding a
+    /// handler reallocates, but elements rarely get more than one.
+    async_end_tag_handlers: Option<Box<[AsyncEndTagHandler<'static>]>>,
     can_have_content: bool,
     should_remove_content: bool,
     encoding: &'static Encoding,
@@ -66,6 +77,7 @@ impl<'rewriter, 'input_token, H: HandlerTypes> Element<'rewriter, 'input_token, 
             end_tag_mutations: None,
             modified_end_tag_name: None,
             end_tag_handlers: Vec::new(),
+            async_end_tag_handlers: None,
             can_have_content,
             should_remove_content: false,
             encoding,
@@ -694,12 +706,73 @@ impl<'rewriter, 'input_token, H: HandlerTypes> Element<'rewriter, 'input_token, 
         }
     }
 
-    pub(crate) fn into_end_tag_handler(self) -> Option<H::EndTagHandler<'static>> {
+    /// Adds an async handler to run when the end tag is reached, after all the handlers
+    /// added with [`Element::on_end_tag()`] and [`Element::end_tag_handlers()`]. Returns
+    /// `Err` when `element.can_have_content()` is `false`.
+    ///
+    /// Only [`AsyncHtmlRewriter`](crate::AsyncHtmlRewriter) supports async handlers: with
+    /// [`HtmlRewriter`](crate::HtmlRewriter), the element handler that added one fails.
+    ///
+    /// Note: currently end tag handlers are not invoked for implicitly-closed elements.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use lol_html::html_content::ContentType;
+    /// use lol_html::{async_element, rewrite_str_async, AsyncSettings};
+    /// # fn block_on<F: std::future::Future>(f: F) -> F::Output {
+    /// #     let mut f = std::pin::pin!(f);
+    /// #     let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    /// #     loop {
+    /// #         if let std::task::Poll::Ready(v) = f.as_mut().poll(&mut cx) { return v; }
+    /// #     }
+    /// # }
+    /// # let html = block_on(async {
+    /// rewrite_str_async(
+    ///     "<span>hi</span>",
+    ///     AsyncSettings::new().append_element_content_handler(async_element!(
+    ///         "span",
+    ///         async |el| {
+    ///             el.on_end_tag_async(async |end| {
+    ///                 end.before("!", ContentType::Text);
+    ///                 Ok(())
+    ///             })
+    ///         }
+    ///     )),
+    /// )
+    /// .await
+    /// # });
+    /// # assert_eq!(html.unwrap(), "<span>hi!</span>");
+    /// ```
+    pub fn on_end_tag_async(
+        &mut self,
+        handler: impl AsyncFnOnce(&mut EndTag<'_>) -> HandlerResult + 'static,
+    ) -> HandlerResult {
+        if self.can_have_content {
+            let mut handlers = self
+                .async_end_tag_handlers
+                .take()
+                .map(<[_]>::into_vec)
+                .unwrap_or_default();
+            handlers.push(Box::new(handler));
+            self.async_end_tag_handlers = Some(handlers.into_boxed_slice());
+            Ok(())
+        } else {
+            Err(format!("{} can't have content", self.tag_name()).into())
+        }
+    }
+
+    /// The handlers to run on the end tag: one combining the sync handlers with the
+    /// modifications made to the end tag through the element (`None` if there is nothing
+    /// to do), and the async handlers, which run after it (`None` if there are none).
+    ///
+    #[inline]
+    pub(crate) fn into_end_tag_handlers(self) -> EndTagHandlers<H> {
         let end_tag_mutations = self.end_tag_mutations;
         let modified_end_tag_name = self.modified_end_tag_name;
         let mut end_tag_handlers = self.end_tag_handlers;
 
-        if end_tag_mutations.is_some()
+        let sync = if end_tag_mutations.is_some()
             || modified_end_tag_name.is_some()
             || !end_tag_handlers.is_empty()
         {
@@ -721,7 +794,9 @@ impl<'rewriter, 'input_token, H: HandlerTypes> Element<'rewriter, 'input_token, 
             Some(H::combine_handlers(end_tag_handlers))
         } else {
             None
-        }
+        };
+
+        (sync, self.async_end_tag_handlers)
     }
 
     /// Position of this element's start tag in the source document, before any rewriting

@@ -63,6 +63,46 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
+### Async handlers
+
+`AsyncHtmlRewriter` accepts `async` content handlers, which can e.g. fetch data before
+modifying an element. The rewriter waits for each handler before running the next one or
+producing more output:
+
+```rust
+use lol_html::{async_element, AsyncHtmlRewriter, AsyncSettings};
+
+async fn rewrite(chunks: &[&[u8]]) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    let mut output = vec![];
+
+    let mut rewriter = AsyncHtmlRewriter::new(
+        AsyncSettings::new().append_element_content_handler(async_element!(
+            "img[src]",
+            async |el| {
+                let src = el.get_attribute("src").expect("src was required");
+                let resolved = resolve(&src).await;
+
+                el.set_attribute("src", &resolved)?;
+
+                Ok(())
+            }
+        )),
+        |c: &[u8]| output.extend_from_slice(c),
+    );
+
+    for chunk in chunks {
+        rewriter.write(chunk).await?;
+    }
+    rewriter.end().await?;
+
+    Ok(output)
+}
+
+async fn resolve(src: &str) -> String {
+    format!("https://cdn.example.com/{src}")
+}
+```
+
 ## License
 
 BSD licensed. See the [LICENSE](LICENSE) file for details.

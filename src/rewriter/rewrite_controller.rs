@@ -1,4 +1,7 @@
-use super::handlers_dispatcher::{ContentHandlersDispatcher, Locator};
+use super::handler_family::HandlerFamily;
+use super::handlers_dispatcher::{
+    ContentHandlersDispatcher, DocumentHandlerSlots, Locator, SelectorHandlerSlots,
+};
 use super::{HandlerTypes, RewritingError, Settings};
 use crate::base::SharedEncoding;
 use crate::html::{LocalName, Namespace};
@@ -6,8 +9,11 @@ use crate::memory::SharedMemoryLimiter;
 use crate::parser::ActionError;
 use crate::rewritable_units::{BailOut, DocumentEnd, Token, TokenCaptureFlags};
 use crate::selectors_vm::{
-    Ast, AuxStartTagInfoRequest, DenseHashSet, ElementData, SelectorMatchingVm, VmError,
+    Ast, AuxStartTagInfoRequest, DenseHashSet, ElementData, Selector, SelectorMatchingVm, VmError,
 };
+use std::borrow::Cow;
+
+mod async_controller;
 use crate::transform_stream::{DispatcherError, StartTagHandlingResult, TransformController};
 
 pub(crate) struct ElementDescriptor {
@@ -32,10 +38,10 @@ impl ElementData for ElementDescriptor {
     }
 }
 
-pub(crate) struct HtmlRewriteController<'h, H: HandlerTypes> {
-    handlers_dispatcher: ContentHandlersDispatcher<'h, H>,
+pub(crate) struct HtmlRewriteController<'h, F: HandlerFamily> {
+    handlers_dispatcher: ContentHandlersDispatcher<'h, F>,
     selector_matching_vm: Option<SelectorMatchingVm<ElementDescriptor>>,
-    bail_out_handlers: Vec<H::BailOutHandler<'h>>,
+    bail_out_handlers: Vec<<F::Types as HandlerTypes>::BailOutHandler<'h>>,
 }
 
 impl<'h, H: HandlerTypes> HtmlRewriteController<'h, H> {
@@ -43,33 +49,63 @@ impl<'h, H: HandlerTypes> HtmlRewriteController<'h, H> {
     // would needlessly duplicate the code for every sink.
     #[inline(never)]
     pub(super) fn from_settings(
-        settings: Settings<'h, '_, H>,
+        mut settings: Settings<'h, '_, H>,
+        memory_limiter: &SharedMemoryLimiter,
+        encoding: &SharedEncoding,
+    ) -> Self {
+        let element_content_handlers = std::mem::take(&mut settings.element_content_handlers);
+        let document_content_handlers = std::mem::take(&mut settings.document_content_handlers);
+
+        Self::from_handlers(
+            element_content_handlers
+                .into_iter()
+                .map(|(selector, handlers)| (selector, handlers.into())),
+            document_content_handlers.into_iter().map(Into::into),
+            settings,
+            memory_limiter,
+            encoding,
+        )
+    }
+}
+
+impl<'h, F: HandlerFamily> HtmlRewriteController<'h, F> {
+    /// Builds the controller from content handlers in the order they were added, and the
+    /// rest of `settings` (whose content handler lists are ignored).
+    pub(super) fn from_handlers<'s>(
+        element_content_handlers: impl IntoIterator<
+            Item = (Cow<'s, Selector>, SelectorHandlerSlots<'h, F>),
+        >,
+        document_content_handlers: impl IntoIterator<Item = DocumentHandlerSlots<'h, F>>,
+        settings: Settings<'h, 's, F::Types>,
         memory_limiter: &SharedMemoryLimiter,
         encoding: &SharedEncoding,
     ) -> Self {
         let mut selectors_ast = Ast::default();
-        let mut dispatcher = ContentHandlersDispatcher::<H>::default();
+        let mut dispatcher = ContentHandlersDispatcher::<F>::default();
+        let mut element_content_handlers = element_content_handlers.into_iter().peekable();
         let has_selectors =
-            !settings.element_content_handlers.is_empty() || settings.adjust_charset_on_meta_tag;
+            element_content_handlers.peek().is_some() || settings.adjust_charset_on_meta_tag;
 
         let charset_adjust_handler = if settings.adjust_charset_on_meta_tag {
             let encoding = SharedEncoding::clone(encoding);
-            Some(super::handler_adjust_charset_on_meta_tag(encoding))
+            let (selector, handlers) =
+                super::handler_adjust_charset_on_meta_tag::<F::Types>(encoding);
+            // NOTE: the selector is owned, but its `Cow` lifetime is tied to `'h`.
+            Some((Cow::Owned(selector.into_owned()), handlers.into()))
         } else {
             None
         };
 
-        let element_content_handlers = charset_adjust_handler
+        for (selector, handlers) in charset_adjust_handler
             .into_iter()
-            .chain(settings.element_content_handlers);
-
-        for (selector, handlers) in element_content_handlers {
+            .chain(element_content_handlers)
+        {
             let match_id = dispatcher.add_selector_associated_handlers(handlers);
 
             selectors_ast.add_selector(&selector, match_id);
         }
 
-        for handlers in settings.document_content_handlers {
+        for handlers in document_content_handlers {
             dispatcher.add_document_content_handlers(handlers);
         }
 
@@ -84,24 +120,15 @@ impl<'h, H: HandlerTypes> HtmlRewriteController<'h, H> {
             None
         };
 
-        Self::new(dispatcher, selector_matching_vm, settings.bail_out_handlers)
-    }
-
-    #[inline]
-    pub(crate) const fn new(
-        handlers_dispatcher: ContentHandlersDispatcher<'h, H>,
-        selector_matching_vm: Option<SelectorMatchingVm<ElementDescriptor>>,
-        bail_out_handlers: Vec<H::BailOutHandler<'h>>,
-    ) -> Self {
         HtmlRewriteController {
-            handlers_dispatcher,
+            handlers_dispatcher: dispatcher,
             selector_matching_vm,
-            bail_out_handlers,
+            bail_out_handlers: settings.bail_out_handlers,
         }
     }
 }
 
-impl<H: HandlerTypes> HtmlRewriteController<'_, H> {
+impl<F: HandlerFamily> HtmlRewriteController<'_, F> {
     #[inline]
     fn respond_to_aux_info_request(
         aux_info_req: AuxStartTagInfoRequest<ElementDescriptor>,
@@ -128,7 +155,7 @@ impl<H: HandlerTypes> HtmlRewriteController<'_, H> {
     }
 }
 
-impl<H: HandlerTypes> TransformController for HtmlRewriteController<'_, H> {
+impl<F: HandlerFamily> TransformController for HtmlRewriteController<'_, F> {
     #[inline]
     fn initial_capture_flags(&self) -> TokenCaptureFlags {
         self.get_capture_flags()

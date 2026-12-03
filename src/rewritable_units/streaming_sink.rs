@@ -54,6 +54,16 @@ impl<'output_handler> StreamingHandlerSink<'output_handler> {
         self.inner.write_str(content, content_type);
     }
 
+    /// The encoding of the output. Not stored: the sink is created for every serialized
+    /// token, and this is only needed for async streaming content.
+    #[inline]
+    pub(crate) fn encoding(&self) -> &'static Encoding {
+        self.inner
+            .non_utf8_encoder
+            .as_ref()
+            .map_or(UTF_8, TextEncoder::encoding)
+    }
+
     #[inline]
     pub(crate) fn output_handler(&mut self) -> &mut dyn FnMut(&[u8]) {
         &mut self.inner.output_handler

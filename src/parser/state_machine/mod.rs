@@ -51,8 +51,20 @@ pub(crate) struct StateMachineBookmark {
 pub(crate) enum ActionError {
     RewritingError(RewritingError),
     ParserDirectiveChangeRequired(ParserDirective, StateMachineBookmark),
-    EndOfInput { consumed_byte_count: usize },
+    EndOfInput {
+        consumed_byte_count: usize,
+    },
     Internal(&'static str),
+    /// Returned by a lexeme sink that must finish the lexeme it was just given
+    /// asynchronously, outside of the parsing loop (an async content handler needs to run).
+    ///
+    /// Only the lexer can honour it, and only for lexemes after which the parser can be
+    /// resumed from a bookmark: tags, comments and doctypes. The lexer converts it into
+    /// [`ActionError::Suspended`] after stashing the lexeme's outline.
+    SuspendRequested,
+    /// Parsing stopped right after a lexeme that the sink asked to finish later. The
+    /// bookmark points just past that lexeme; see `Parser::resume`.
+    Suspended(StateMachineBookmark),
 }
 
 impl ActionError {

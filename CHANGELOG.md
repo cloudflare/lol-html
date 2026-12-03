@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Added `AsyncHtmlRewriter` and `rewrite_str_async()`: a streaming rewriter whose content
+  handlers can be `async` closures, like Workers' `HTMLRewriter` async handlers. Handlers run one
+  at a time in document order, and the output is identical to `HtmlRewriter` with the same
+  handlers made sync. Build handlers with `AsyncSettings` and the `async_element!`, `async_text!`,
+  `async_comments!`, `async_doctype!`, `async_doc_text!`, `async_doc_comments!` and `async_end!`
+  macros. Existing sync handlers can be mixed in (`AsyncSettings::from(settings)`, `*_sync`
+  methods). Output goes to an `AsyncOutputSink`, which is awaited and so gives backpressure.
+  Also added: `Element::on_end_tag_async()`, `html_content::async_streaming()` (async inserted
+  content usable with every `streaming_*` method), and `RewritingError::OutputSinkError`. The sync
+  API and its performance are unchanged; the C API stays sync.
 - Fixed self-closing `<svg/>` and `<math/>` leaving subsequent HTML content in a foreign
   parsing context, exposing markup inside HTML script/style text to handlers and hiding real
   elements from filters.

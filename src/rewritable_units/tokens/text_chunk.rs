@@ -103,6 +103,20 @@ impl<'i> TextChunk<'i> {
         self.encoding
     }
 
+    /// Copies the text out of the decoder's buffer so the chunk can be handled after the
+    /// parser moved on (queued for async text handlers). Mutations and user data are kept.
+    pub(crate) fn into_owned(self) -> TextChunk<'static> {
+        TextChunk {
+            text: Cow::Owned(self.text.into_owned()),
+            text_type: self.text_type,
+            last_in_text_node: self.last_in_text_node,
+            encoding: self.encoding,
+            mutations: self.mutations,
+            user_data: self.user_data,
+            source_location: self.source_location,
+        }
+    }
+
     /// Returns the content of the chunk, which [`may not be a complete text node`](TextChunk).
     ///
     /// It may contain markup, such as HTML/XML entities. See [`TextChunk::text_type`].
