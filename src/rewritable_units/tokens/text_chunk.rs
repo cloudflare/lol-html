@@ -195,14 +195,16 @@ impl<'i> TextChunk<'i> {
     /// use lol_html::{rewrite_str, text, RewriteStrSettings};
     /// use lol_html::html_content::ContentType;
     ///
+    /// let mut first_chunk = true;
     /// let html = rewrite_str(
     ///     r#"<div>world</div>"#,
     ///     RewriteStrSettings::new().append_element_content_handler(text!("div", |t| {
-    ///         if !t.last_in_text_node() {
+    ///         if first_chunk {
     ///             t.before("<!-- 42 -->", ContentType::Html);
     ///             t.before("Hello ", ContentType::Text);
     ///         }
     ///
+    ///         first_chunk = t.last_in_text_node();
     ///         Ok(())
     ///     }))
     /// ).unwrap();
@@ -253,25 +255,34 @@ impl<'i> TextChunk<'i> {
     ///
     /// Consequent calls to the method overwrite previous replacement content.
     ///
+    /// To replace a whole text node once, remove its non-final chunks and replace its
+    /// final chunk, even if that chunk is empty.
+    ///
     /// # Example
     ///
     /// ```
-    /// use lol_html::{rewrite_str, text, RewriteStrSettings};
+    /// use lol_html::{HtmlRewriter, Settings, text};
     /// use lol_html::html_content::ContentType;
     ///
-    /// let html = rewrite_str(
-    ///     r#"<div>Foo</div>"#,
-    ///     RewriteStrSettings::new().append_element_content_handler(text!("div", |t| {
-    ///         if !t.last_in_text_node() {
+    /// let mut output = Vec::new();
+    /// let mut rewriter = HtmlRewriter::new(
+    ///     Settings::new().append_element_content_handler(text!("div", |t| {
+    ///         if t.last_in_text_node() {
     ///             t.replace("Bar", ContentType::Text);
     ///             t.replace("Qux", ContentType::Text);
+    ///         } else {
+    ///             t.remove();
     ///         }
     ///
     ///         Ok(())
-    ///     }))
-    /// ).unwrap();
+    ///     })),
+    ///     |bytes: &[u8]| output.extend_from_slice(bytes),
+    /// );
+    /// rewriter.write(b"<div>F").unwrap();
+    /// rewriter.write(b"oo</div>").unwrap();
+    /// rewriter.end().unwrap();
     ///
-    /// assert_eq!(html, r#"<div>Qux</div>"#);
+    /// assert_eq!(output, b"<div>Qux</div>");
     /// ```
     #[inline]
     pub fn replace(&mut self, content: &str, content_type: ContentType) {
