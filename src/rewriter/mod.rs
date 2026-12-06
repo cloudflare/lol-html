@@ -2010,6 +2010,84 @@ mod tests {
             }
         }
 
+        /// Collects `(text, span)` for every non-empty text chunk,
+        /// feeding the input to the rewriter in `chunk_size`-byte writes.
+        fn text_chunk_locations(
+            html: &[u8],
+            chunk_size: usize,
+        ) -> Vec<(String, std::ops::Range<usize>)> {
+            let chunks = Arc::new(Mutex::new(Vec::new()));
+            let chunks_clone = Arc::clone(&chunks);
+
+            let mut rewriter = HtmlRewriter::new(
+                Settings::new().append_document_content_handler(doc_text!(move |t| {
+                    if !t.as_str().is_empty() {
+                        chunks_clone
+                            .lock()
+                            .unwrap()
+                            .push((t.as_str().to_owned(), t.source_location().bytes()));
+                    }
+                    Ok(())
+                })),
+                |_: &[u8]| {},
+            );
+
+            for chunk in html.chunks(chunk_size) {
+                rewriter.write(chunk).unwrap();
+            }
+
+            rewriter.end().unwrap();
+
+            let chunks = chunks.lock().unwrap();
+
+            chunks.clone()
+        }
+
+        #[test]
+        fn text_source_locations_with_characters_split_across_writes() {
+            let html = "<p>añ€😀b</p><title>é€</title>";
+
+            for chunk_size in 1..=html.len() {
+                let chunks = text_chunk_locations(html.as_bytes(), chunk_size);
+
+                for (text, span) in &chunks {
+                    assert_eq!(
+                        html.get(span.clone()),
+                        Some(text.as_str()),
+                        "span {span:?} at chunk size {chunk_size}"
+                    );
+                }
+
+                let text: String = chunks.iter().map(|(text, _)| text.as_str()).collect();
+                assert_eq!(text, "añ€😀bé€", "at chunk size {chunk_size}");
+            }
+        }
+
+        #[test]
+        fn text_source_locations_with_incomplete_character_at_end_of_text() {
+            let html = b"<p>a\xE2\x82</p>";
+
+            for chunk_size in 1..=html.len() {
+                let chunks = text_chunk_locations(html, chunk_size);
+
+                let text: String = chunks.iter().map(|(text, _)| text.as_str()).collect();
+                assert_eq!(text, "a\u{FFFD}", "at chunk size {chunk_size}");
+
+                // The spans cover the text without gaps, and the replacement
+                // character covers the bytes it replaces.
+                let mut end = 3;
+                for (text, span) in &chunks {
+                    assert_eq!(span.start, end, "{chunks:?} at chunk size {chunk_size}");
+                    end = span.end;
+                    if text.ends_with('\u{FFFD}') {
+                        assert!(span.start <= 4, "{chunks:?} at chunk size {chunk_size}");
+                        assert_eq!(span.end, 6, "{chunks:?} at chunk size {chunk_size}");
+                    }
+                }
+                assert_eq!(end, 6, "{chunks:?} at chunk size {chunk_size}");
+            }
+        }
+
         #[test]
         fn attribute_source_locations_none_for_programmatic_attributes() {
             rewrite_str::<LocalHandlerTypes>(
