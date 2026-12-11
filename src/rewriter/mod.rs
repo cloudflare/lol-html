@@ -708,6 +708,75 @@ mod tests {
     }
 
     #[test]
+    fn missing_attribute_value_resumes_in_the_tag_text_type() {
+        // `<tag x=>` is a missing-attribute-value parse error. The next tokenizer
+        // state must come from the tree-builder feedback (script data, raw text,
+        // RCDATA, plaintext), not a hard-coded data state. Otherwise a child
+        // element handler runs in Lex mode but is skipped in tag-scan mode.
+        let cases = [
+            ("<script x=><div></script>", TextType::ScriptData),
+            ("<style x=><div></style>", TextType::RawText),
+            ("<textarea x=><div></textarea>", TextType::RCData),
+            ("<title x=><div></title>", TextType::RCData),
+            ("<plaintext x=><div>", TextType::PlainText),
+        ];
+
+        for (html, expected_text_type) in cases {
+            // Scanner mode: nothing forces the lexer after the tag.
+            let out = rewrite_str(
+                html,
+                RewriteStrSettings::new().append_element_content_handler(element!("div", |el| {
+                    el.set_attribute("seen", "1")?;
+                    Ok(())
+                })),
+            )
+            .unwrap();
+
+            assert_eq!(out, html, "scanner mode: {html}");
+
+            // Lex mode: a text handler for the parent keeps the lexer active.
+            let seen_text_type = Arc::new(Mutex::new(None));
+            let seen_text_type_handler = Arc::clone(&seen_text_type);
+
+            let out = rewrite_str(
+                html,
+                RewriteStrSettings::new()
+                    .append_element_content_handler(text!(
+                        "script, style, textarea, title, plaintext",
+                        move |t| {
+                            *seen_text_type_handler.lock().unwrap() = Some(t.text_type());
+                            Ok(())
+                        }
+                    ))
+                    .append_element_content_handler(element!("div", |el| {
+                        el.set_attribute("seen", "1")?;
+                        Ok(())
+                    })),
+            )
+            .unwrap();
+
+            assert_eq!(out, html, "lex mode: {html}");
+            assert_eq!(
+                *seen_text_type.lock().unwrap(),
+                Some(expected_text_type),
+                "text type: {html}"
+            );
+        }
+
+        // A normal tag after a missing attribute value still resumes in data state.
+        let out = rewrite_str(
+            "<span x=><div></div></span>",
+            RewriteStrSettings::new().append_element_content_handler(element!("div", |el| {
+                el.set_attribute("seen", "1")?;
+                Ok(())
+            })),
+        )
+        .unwrap();
+
+        assert_eq!(out, "<span x=><div seen=\"1\"></div></span>");
+    }
+
+    #[test]
     fn handler_invocation_order() {
         let handlers_executed = Arc::new(Mutex::new(Vec::default()));
 

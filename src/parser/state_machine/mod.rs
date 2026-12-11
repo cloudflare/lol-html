@@ -94,7 +94,7 @@ pub(crate) trait StateMachineActions {
     fn emit_text_and_eof(&mut self, context: &mut Self::Context, input: &[u8]) -> ActionResult;
     fn emit_text(&mut self, context: &mut Self::Context, input: &[u8]) -> ActionResult;
     fn emit_current_token(&mut self, context: &mut Self::Context, input: &[u8]) -> ActionResult;
-    fn emit_tag(&mut self, context: &mut Self::Context, input: &[u8]) -> ActionResult;
+    fn complete_tag(&mut self, context: &mut Self::Context, input: &[u8]) -> ActionResult;
     fn emit_current_token_and_eof(
         &mut self,
         context: &mut Self::Context,

@@ -73,7 +73,7 @@ impl<S: LexemeSink> StateMachineActions for Lexer<S> {
     }
 
     #[inline(never)]
-    fn emit_tag(&mut self, context: &mut ParserContext<S>, input: &[u8]) -> ActionResult {
+    fn complete_tag(&mut self, context: &mut ParserContext<S>, input: &[u8]) -> ActionResult {
         let token = self
             .current_tag_token
             .take()
@@ -104,6 +104,11 @@ impl<S: LexemeSink> StateMachineActions for Lexer<S> {
             self.last_start_tag_name_hash = name_hash;
             *ns = context.tree_builder_simulator.take_element_namespace();
         }
+
+        // Finish the transition before reporting the tag to the sink.
+        self.set_state(self.next_text_parsing_state());
+        self.lexeme_start = lexeme.raw_range().end;
+        trace!(@output (input, &lexeme));
 
         match self.emit_tag_lexeme(context, &lexeme)? {
             ParserDirective::Lex => Ok(()),
