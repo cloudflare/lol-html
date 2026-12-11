@@ -189,6 +189,17 @@ impl<'i> LocalName<'i> {
     }
 }
 
+impl LocalName<'_> {
+    /// The tag-name hash, or 0 for a name the hash cannot represent.
+    #[inline]
+    pub(crate) fn tag_hash(&self) -> u64 {
+        match self {
+            LocalName::Hash(h) if !h.is_empty() => h.0,
+            _ => 0,
+        }
+    }
+}
+
 impl PartialEq<Tag> for LocalName<'_> {
     #[inline]
     fn eq(&self, tag: &Tag) -> bool {

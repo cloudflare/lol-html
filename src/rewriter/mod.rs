@@ -459,6 +459,104 @@ mod tests {
         );
     }
 
+    fn matched(html: &str, selector: &str) -> Vec<String> {
+        let log = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let l = log.clone();
+        rewrite_str(
+            html,
+            RewriteStrSettings {
+                element_content_handlers: vec![element!(selector, move |el| {
+                    let attr = el.get_attribute("id").unwrap_or_default();
+                    l.borrow_mut().push(attr);
+                    Ok(())
+                })],
+                ..RewriteStrSettings::new()
+            },
+        )
+        .unwrap();
+        log.take()
+    }
+
+    #[test]
+    fn start_tags_ignored_in_body_do_not_parent() {
+        for tag in [
+            "td", "th", "tr", "tbody", "thead", "tfoot", "caption", "colgroup",
+        ] {
+            let html = format!("<div><{tag}><p id=a>1</p></div>");
+            assert_eq!(matched(&html, "div > p"), ["a"], "{tag}");
+        }
+        let html = "<body><div><head><p id=a>1</p><p id=b>2</p></div>";
+        assert_eq!(matched(html, "div > p:nth-child(2)"), ["b"]);
+        // inside a table these are real elements
+        assert!(matched("<table><td><p id=a>1</p></table>", "td > p") == ["a"]);
+    }
+
+    #[test]
+    fn table_end_tags_stay_in_table_scope() {
+        let html = "<table><tr><td><table><tr><td>x</td></tr></table></td></tr><tr id=r><td><p id=a>1</p></td></tr></table>";
+        assert_eq!(matched(html, "table > tr > td > p"), ["a"]);
+        // a stray </tr> inside a nested table's cell must not close the outer row
+        let html = "<table><tr><td><table><td>x</tr></table><p id=b>2</p></td></tr></table>";
+        assert_eq!(matched(html, "tr > td > p"), ["b"]);
+    }
+
+    #[test]
+    fn end_tags_respect_scope_boundaries() {
+        // </div> does not reach a div outside the open cell
+        let html = "<div><table><tr><td></div><span id=a>1</span></td></tr></table></div>";
+        assert_eq!(matched(html, "td > span"), ["a"]);
+        // </span> stops at an open div (special element)
+        let html = "<span><div></span><b id=b>2</b></div></span>";
+        assert_eq!(matched(html, "div > b"), ["b"]);
+        // a normal close still works
+        assert_eq!(
+            matched("<div><span></span></div><b id=c>3</b>", "div > b"),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn start_tags_close_implied_elements() {
+        // <li> closes the open li: siblings, not nested
+        let html = "<ul><li id=a>1<li id=b>2<li id=c>3</ul>";
+        assert_eq!(matched(html, "li:nth-child(2)"), ["b"]);
+        assert_eq!(matched(html, "li > li"), Vec::<String>::new());
+        // ...but not across a special element other than address/div/p
+        assert_eq!(
+            matched("<ul><li id=a><ol><li id=b></ol></ul>", "li li"),
+            ["b"]
+        );
+        // block start tags close an open p
+        let html = "<div><p>x<div id=d>y</div></div>";
+        assert_eq!(matched(html, "p > div"), Vec::<String>::new());
+        assert_eq!(matched(html, "div > div"), ["d"]);
+        // not across a button (button scope)
+        assert_eq!(
+            matched("<p><button><div id=e></div></button></p>", "p div"),
+            ["e"]
+        );
+        // dd/dt, headings, option
+        assert_eq!(
+            matched("<dl><dt>a<dd id=f>b</dl>", "dt > dd"),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            matched("<h1>a<h2 id=g>b</h2>", "h1 > h2"),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            matched(
+                "<select><option>a<option id=h>b</select>",
+                "select > option:nth-child(2)"
+            ),
+            ["h"]
+        );
+        // <table> is left alone: in quirks mode it does not close p
+        assert_eq!(matched("<p><table id=t></table>", "p > table"), ["t"]);
+        // svg/math content is left as it was
+        assert_eq!(matched("<svg><p><div id=s></div></svg>", "p > div"), ["s"]);
+    }
+
     #[test]
     fn rewrite_arbitrary_settings() {
         let res = rewrite_str("<span>Some text</span>", Settings::new()).unwrap();
