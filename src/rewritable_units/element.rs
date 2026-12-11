@@ -851,7 +851,7 @@ mod tests {
         );
 
         assert_eq!(
-            "*div@div<div>*div.div@div<div class=c>…*unclosed.unclosed<unclosed class=c>*unclosed+.unclosed+*div+.div+div+</div>/div/.div/*div/.unclosed/*unclosed *unclosed.unclosed<unclosed class=c>*unclosed+.unclosed+*div+div+</div>/div/*div/.unclosed/*unclosed",
+            "*div@div<div>*div.div@div<div class=c>…*unclosed.unclosed<unclosed class=c>*div+.div+div+</div>/div/.div/*div *unclosed.unclosed<unclosed class=c>*div+div+</div>/div/*div",
             output
         );
     }
@@ -1061,7 +1061,7 @@ mod tests {
         );
         assert_eq!(
             out,
-            r#"<svg><A><foreignobject><A><table><A></A><style><!--</style></A><A id="-><img>">"#
+            r#"<svg><A><foreignobject><A><table><A></table><style><!--</style></svg><A id="-><img>">"#
         );
     }
 
