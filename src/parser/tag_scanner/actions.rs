@@ -69,7 +69,7 @@ impl<S: TagHintSink> StateMachineActions for TagScanner<S> {
     }
 
     #[inline]
-    fn emit_tag(&mut self, _context: &mut ParserContext<S>, _input: &[u8]) -> ActionResult {
+    fn complete_tag(&mut self, _context: &mut ParserContext<S>, _input: &[u8]) -> ActionResult {
         // NOTE: exit from any non-initial text parsing mode always happens on tag emission
         // (except for CDATA, but there is a special action to take care of it).
         let text_type = self
@@ -77,7 +77,7 @@ impl<S: TagHintSink> StateMachineActions for TagScanner<S> {
             .take()
             .unwrap_or(TextType::Data);
 
-        self.set_last_text_type(text_type);
+        self.switch_text_type(text_type);
 
         Ok(())
     }

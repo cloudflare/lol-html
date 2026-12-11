@@ -16,7 +16,7 @@ mod integration_points;
 
 use self::ambiguity_guard::AmbiguityGuard;
 use self::integration_points::IntegrationPointStack;
-use crate::base::eq_case_insensitive;
+use crate::base::{Bytes, eq_case_insensitive};
 use crate::html::{LocalNameHash, Namespace, Tag, TextType};
 use crate::memory::{MemoryLimitExceededError, SharedMemoryLimiter};
 use crate::parser::{TagLexeme, TagTokenOutline};
@@ -31,7 +31,7 @@ pub(crate) enum TreeBuilderFeedback {
     SwitchTextType(TextType),
     SetAllowCdata(bool),
     #[allow(clippy::type_complexity)]
-    RequestLexeme(Box<dyn FnMut(&mut TreeBuilderSimulator, &TagLexeme<'_>) -> Self + Send>),
+    RequestLexeme(Box<dyn FnMut(&mut TreeBuilderSimulator, &TagLexeme, Bytes<'_>) -> Self + Send>),
     MemoryLimitExceeded(MemoryLimitExceededError),
     None,
 }
@@ -45,7 +45,7 @@ impl From<TextType> for TreeBuilderFeedback {
 
 #[inline]
 fn request_lexeme(
-    callback: impl FnMut(&mut TreeBuilderSimulator, &TagLexeme<'_>) -> TreeBuilderFeedback
+    callback: impl FnMut(&mut TreeBuilderSimulator, &TagLexeme, Bytes<'_>) -> TreeBuilderFeedback
     + 'static
     + Send,
 ) -> TreeBuilderFeedback {
@@ -174,14 +174,13 @@ impl TreeBuilderSimulator {
         if self.current_ns == Namespace::Html {
             self.check_integration_point_exit(tag_name, name)
         } else if self.should_leave_ns(tag_name) {
-            match tag_is_one_of!(tag_name, [P, Br]) {
-                true => {
-                    let feedback = self.leave_foreign_content();
-                    let _ = self.check_integration_point_exit(tag_name, name);
+            if tag_is_one_of!(tag_name, [P, Br]) {
+                let feedback = self.leave_foreign_content();
+                let _ = self.check_integration_point_exit(tag_name, name);
 
-                    feedback
-                }
-                false => self.leave_ns(),
+                feedback
+            } else {
+                self.leave_ns()
             }
         } else {
             TreeBuilderFeedback::None
@@ -217,15 +216,12 @@ impl TreeBuilderSimulator {
     }
 
     fn enter_foreign_root(&mut self, namespace: Namespace) -> TreeBuilderFeedback {
-        request_lexeme(move |this, lexeme| {
-            expect_tag!(lexeme, StartTag { self_closing, .. } => match self_closing {
-                true => {
-                    // The element is foreign even though it does not change the following context.
-                    this.element_namespace_override = Some(namespace);
-                    TreeBuilderFeedback::None
-                }
-                false => this.enter_ns(namespace),
-            })
+        request_lexeme(move |this, lexeme, _input| {
+            expect_tag!(lexeme, StartTag { self_closing, .. } => if self_closing {
+                // The element is foreign even though it does not change the following context.
+                this.element_namespace_override = Some(namespace);
+                TreeBuilderFeedback::None
+            } else { this.enter_ns(namespace) })
         })
     }
 
@@ -288,9 +284,10 @@ impl TreeBuilderSimulator {
     }
 
     fn enter_integration_point(&mut self, tag_name: LocalNameHash) -> TreeBuilderFeedback {
-        let name = match tag_name.is_empty() {
-            true => b"annotation-xml".as_slice(),
-            false => b"".as_slice(),
+        let name = if tag_name.is_empty() {
+            b"annotation-xml".as_slice()
+        } else {
+            b"".as_slice()
         };
 
         if let Err(error) = self
@@ -369,7 +366,7 @@ impl TreeBuilderSimulator {
         }
 
         if self.is_integration_point_enter(tag_name) {
-            return request_lexeme(move |this, lexeme| {
+            return request_lexeme(move |this, lexeme, _input| {
                 expect_tag!(lexeme, StartTag { self_closing, .. } => {
                     if self_closing {
                         TreeBuilderFeedback::None
@@ -383,10 +380,10 @@ impl TreeBuilderSimulator {
         if tag_name == Tag::Font {
             // NOTE: <font> tag special case requires attributes
             // to decide on foreign context exit
-            return request_lexeme(move |this, lexeme| {
+            return request_lexeme(move |this, lexeme, input| {
                 expect_tag!(lexeme, StartTag { ref attributes, .. } => {
                     for attr in attributes.iter() {
-                        let name = lexeme.part(attr.name);
+                        let name = lexeme.part(input, attr.name);
 
                         if eq_case_insensitive(&name, b"color")
                             || eq_case_insensitive(&name, b"size")
@@ -404,19 +401,19 @@ impl TreeBuilderSimulator {
         if tag_name.is_empty() && self.current_ns == Namespace::MathML {
             // NOTE: tag name hash is empty - we need integration point check
             // for the possible <annotation-xml> case
-            return request_lexeme(move |this, lexeme| {
+            return request_lexeme(move |this, lexeme, input| {
                 expect_tag!(lexeme, StartTag {
                     name,
                     ref attributes,
                     self_closing,
                     ..
                 } => {
-                    let name = lexeme.part(name);
+                    let name = lexeme.part(input, name);
 
                     if !self_closing && eq_case_insensitive(&name, b"annotation-xml") {
                         for attr in attributes.iter() {
-                            let name = lexeme.part(attr.name);
-                            let Some(value) = lexeme.opt_part(attr.value) else {
+                            let name = lexeme.part(input, attr.name);
+                            let Some(value) = lexeme.opt_part(input, attr.value) else {
                                 continue;
                             };
 

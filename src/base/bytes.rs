@@ -134,6 +134,7 @@ impl<'b> Bytes<'b> {
         Self(&self.0[start..end])
     }
 
+    #[cfg(feature = "debug_trace")]
     #[inline]
     pub fn split_at(&self, pos: usize) -> (Self, Self) {
         let (before, after) = self.0.split_at(pos);

@@ -1,4 +1,5 @@
 use super::TokenCaptureFlags;
+use crate::base::Bytes;
 use crate::html::TextType;
 use crate::parser::{NonTagContentLexeme, NonTagContentTokenOutline, TagLexeme, TagTokenOutline};
 use crate::rewritable_units::{Attributes, Comment, Doctype, EndTag, StartTag, Token};
@@ -10,63 +11,44 @@ pub(crate) enum ToTokenResult<'i> {
     None,
 }
 
-pub(crate) trait ToToken {
-    fn to_token(
-        &self,
-        capture_flags: &mut TokenCaptureFlags,
-        encoding: &'static Encoding,
-    ) -> ToTokenResult<'_>;
-}
-
-impl ToToken for TagLexeme<'_> {
+impl TagLexeme {
     #[inline]
-    fn to_token(
-        &self,
-        capture_flags: &mut TokenCaptureFlags,
+    pub(crate) fn to_token<'i>(
+        &'i self,
+        input: Bytes<'i>,
         encoding: &'static Encoding,
-    ) -> ToTokenResult<'_> {
-        match *self.token_outline() {
+    ) -> Token<'i> {
+        match self.token_outline() {
             TagTokenOutline::StartTag {
                 name,
-                ref attributes,
+                attributes,
                 ns,
                 self_closing,
                 ..
-            } if capture_flags.contains(TokenCaptureFlags::NEXT_START_TAG) => {
-                // NOTE: clear the flag once we've seen required start tag.
-                capture_flags.remove(TokenCaptureFlags::NEXT_START_TAG);
-                ToTokenResult::Token(StartTag::new_token(
-                    self.part(name),
-                    Attributes::new(self.input(), attributes, encoding, self.input_byte_offset()),
-                    ns,
-                    self_closing,
-                    self.spanned().into(),
-                ))
-            }
-
-            TagTokenOutline::EndTag { name, .. }
-                if capture_flags.contains(TokenCaptureFlags::NEXT_END_TAG) =>
-            {
-                // NOTE: clear the flag once we've seen required end tag.
-                capture_flags.remove(TokenCaptureFlags::NEXT_END_TAG);
-                ToTokenResult::Token(EndTag::new_token(
-                    self.part(name),
-                    self.spanned().into(),
-                    encoding,
-                ))
-            }
-            _ => ToTokenResult::None,
+            } => StartTag::new_token(
+                self.part(input, *name),
+                Attributes::new(input, attributes, encoding, self.input_byte_offset()),
+                *ns,
+                *self_closing,
+                self.spanned(input).into(),
+            ),
+            TagTokenOutline::EndTag { name, .. } => EndTag::new_token(
+                self.part(input, *name),
+                self.spanned(input).into(),
+                encoding,
+            ),
         }
     }
 }
 
-impl ToToken for NonTagContentLexeme<'_> {
+impl NonTagContentLexeme {
     #[inline]
-    fn to_token(
-        &self,
-        capture_flags: &mut TokenCaptureFlags,
+    pub(crate) fn to_token<'i>(
+        &'i self,
+        input: Bytes<'i>,
+        capture_flags: TokenCaptureFlags,
         encoding: &'static Encoding,
-    ) -> ToTokenResult<'_> {
+    ) -> ToTokenResult<'i> {
         match self.token_outline() {
             Some(NonTagContentTokenOutline::Text(text_type))
                 if capture_flags.contains(TokenCaptureFlags::TEXT) =>
@@ -78,8 +60,8 @@ impl ToToken for NonTagContentLexeme<'_> {
                 if capture_flags.contains(TokenCaptureFlags::COMMENTS) =>
             {
                 ToTokenResult::Token(Comment::new_token(
-                    self.part(*text),
-                    self.spanned().into(),
+                    self.part(input, *text),
+                    self.spanned(input).into(),
                     encoding,
                 ))
             }
@@ -88,12 +70,12 @@ impl ToToken for NonTagContentLexeme<'_> {
                 if capture_flags.contains(TokenCaptureFlags::DOCTYPES) =>
             {
                 ToTokenResult::Token(Doctype::new_token(
-                    self.opt_part(doctype.name),
-                    self.opt_part(doctype.public_id),
-                    self.opt_part(doctype.system_id),
+                    self.opt_part(input, doctype.name),
+                    self.opt_part(input, doctype.public_id),
+                    self.opt_part(input, doctype.system_id),
                     doctype.force_quirks,
                     false, // removed
-                    self.spanned(),
+                    self.spanned(input),
                     encoding,
                 ))
             }

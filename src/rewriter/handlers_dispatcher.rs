@@ -2,6 +2,7 @@ use super::ElementDescriptor;
 use super::settings::*;
 use crate::rewritable_units::{DocumentEnd, Element, StartTag, Token, TokenCaptureFlags};
 use crate::selectors_vm::{MatchId, MatchInfo};
+use crate::transform_stream::TagCaptureFlags;
 use std::num::NonZero;
 
 #[derive(Copy, Clone, Default, Debug, PartialEq, Eq, Hash)]
@@ -320,7 +321,7 @@ impl<'h, H: HandlerTypes> ContentHandlersDispatcher<'h, H> {
     }
 
     #[inline]
-    pub fn get_token_capture_flags(&self) -> TokenCaptureFlags {
+    pub fn content_capture_flags(&self) -> TokenCaptureFlags {
         let mut flags = TokenCaptureFlags::empty();
 
         if self.doctype_handlers.has_active() {
@@ -335,15 +336,19 @@ impl<'h, H: HandlerTypes> ContentHandlersDispatcher<'h, H> {
             flags |= TokenCaptureFlags::TEXT;
         }
 
-        if self.end_tag_handlers.has_active() {
-            flags |= TokenCaptureFlags::NEXT_END_TAG;
-        }
-
-        if self.element_handlers.has_active() {
-            flags |= TokenCaptureFlags::NEXT_START_TAG;
-        }
-
         flags
+    }
+
+    #[inline]
+    pub fn tag_capture_flags(&self, is_end_tag: bool) -> TagCaptureFlags {
+        TagCaptureFlags {
+            content: self.content_capture_flags(),
+            capture_tag: if is_end_tag {
+                self.end_tag_handlers.has_active()
+            } else {
+                self.element_handlers.has_active()
+            },
+        }
     }
 }
 

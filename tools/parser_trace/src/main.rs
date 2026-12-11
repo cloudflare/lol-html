@@ -46,33 +46,32 @@ fn parse_options() -> Option<Matches> {
     matches
 }
 
-struct TraceTransformController {
-    capture_flags: TokenCaptureFlags,
-}
+struct TraceTransformController(TagCaptureFlags);
 
 impl TraceTransformController {
     pub const fn new(tag_hint_mode: bool) -> Self {
-        Self {
-            capture_flags: if tag_hint_mode {
+        Self(TagCaptureFlags {
+            content: if tag_hint_mode {
                 TokenCaptureFlags::empty()
             } else {
                 TokenCaptureFlags::all()
             },
-        }
+            capture_tag: !tag_hint_mode,
+        })
     }
 }
 
 impl TransformController for TraceTransformController {
-    fn initial_capture_flags(&self) -> TokenCaptureFlags {
-        self.capture_flags
+    fn initial_content_capture(&self) -> TokenCaptureFlags {
+        self.0.content
     }
 
     fn handle_start_tag(&mut self, _: LocalName<'_>, _: Namespace) -> StartTagHandlingResult<Self> {
-        Ok(self.capture_flags)
+        Ok(self.0)
     }
 
-    fn handle_end_tag(&mut self, _: LocalName<'_>) -> TokenCaptureFlags {
-        self.capture_flags
+    fn handle_end_tag(&mut self, _: LocalName<'_>) -> TagCaptureFlags {
+        self.0
     }
 
     fn handle_token(&mut self, _: &mut Token) -> Result<(), RewritingError> {

@@ -42,7 +42,7 @@ define_state_group!(script_data_states_group = {
 
         b'>' => (
             if is_appropriate_end_tag
-                ( finish_tag_name?; emit_tag?; --> dyn next_text_parsing_state )
+                ( finish_tag_name?; return complete_tag )
             else
                 ( unmark_tag_start; emit_text?; reconsume in script_data_state )
         )

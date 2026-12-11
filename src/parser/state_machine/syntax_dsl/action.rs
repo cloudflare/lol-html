@@ -23,13 +23,4 @@ macro_rules! action {
         $self.set_state(Self::$state);
         return Self::$state($self, $ctx, $input);
     };
-
-    ( @state_transition | $self:tt, $ctx:tt, $input:ident | > - -> dyn $state_getter:ident) => {
-        {
-            let state = $self.$state_getter();
-            $self.set_state(state);
-        }
-
-        return Ok(());
-    };
 }

@@ -4,8 +4,9 @@ use lol_html::errors::RewritingError;
 use lol_html::html_content::{DocumentEnd, TextType};
 use lol_html::test_utils::Output;
 use lol_html::{
-    LocalName, LocalNameHash, Namespace, SharedMemoryLimiter, StartTagHandlingResult, Token,
-    TokenCaptureFlags, TransformController, TransformStream, TransformStreamSettings,
+    LocalName, LocalNameHash, Namespace, SharedMemoryLimiter, StartTagHandlingResult,
+    TagCaptureFlags, Token, TokenCaptureFlags, TransformController, TransformStream,
+    TransformStreamSettings,
 };
 
 macro_rules! expect_eql {
@@ -42,30 +43,30 @@ macro_rules! expect {
 
 type TokenHandler<'h> = Box<dyn FnMut(&mut Token<'_>) + 'h>;
 
-pub struct TestTransformController<'h> {
+struct TestTransformController<'h> {
     token_handler: TokenHandler<'h>,
-    capture_flags: TokenCaptureFlags,
-}
-
-impl<'h> TestTransformController<'h> {
-    pub fn new(token_handler: TokenHandler<'h>, capture_flags: TokenCaptureFlags) -> Self {
-        TestTransformController {
-            token_handler,
-            capture_flags,
-        }
-    }
+    content_flags: TokenCaptureFlags,
+    start_tags: bool,
+    end_tags: bool,
 }
 
 impl TransformController for TestTransformController<'_> {
-    fn initial_capture_flags(&self) -> TokenCaptureFlags {
-        self.capture_flags
-    }
-    fn handle_start_tag(&mut self, _: LocalName<'_>, _: Namespace) -> StartTagHandlingResult<Self> {
-        Ok(self.capture_flags)
+    fn initial_content_capture(&self) -> TokenCaptureFlags {
+        self.content_flags
     }
 
-    fn handle_end_tag(&mut self, _: LocalName<'_>) -> TokenCaptureFlags {
-        self.capture_flags
+    fn handle_start_tag(&mut self, _: LocalName<'_>, _: Namespace) -> StartTagHandlingResult<Self> {
+        Ok(TagCaptureFlags {
+            content: self.content_flags,
+            capture_tag: self.start_tags,
+        })
+    }
+
+    fn handle_end_tag(&mut self, _: LocalName<'_>) -> TagCaptureFlags {
+        TagCaptureFlags {
+            content: self.content_flags,
+            capture_tag: self.end_tags,
+        }
     }
 
     fn handle_token(&mut self, token: &mut Token<'_>) -> Result<(), RewritingError> {
@@ -83,9 +84,11 @@ impl TransformController for TestTransformController<'_> {
     }
 }
 
-pub fn parse(
+fn parse(
     input: &Input,
-    capture_flags: TokenCaptureFlags,
+    content_flags: TokenCaptureFlags,
+    start_tags: bool,
+    end_tags: bool,
     initial_text_type: TextType,
     last_start_tag_name_hash: LocalNameHash,
     token_handler: TokenHandler<'_>,
@@ -95,7 +98,12 @@ pub fn parse(
         .expect("Input should be initialized before parsing");
 
     let mut output = Output::new(encoding.into());
-    let transform_controller = TestTransformController::new(token_handler, capture_flags);
+    let transform_controller = TestTransformController {
+        token_handler,
+        content_flags,
+        start_tags,
+        end_tags,
+    };
     // Token conformance needs room for both raw input and attribute outlines.
     let memory_limiter = SharedMemoryLimiter::new(64 * 1024);
 
@@ -125,24 +133,21 @@ pub fn parse(
     Ok(output.into())
 }
 
-fn filter_tokens(tokens: &[TestToken], capture_flags: TokenCaptureFlags) -> Vec<TestToken> {
+fn filter_tokens(
+    tokens: &[TestToken],
+    content_flags: TokenCaptureFlags,
+    start_tags: bool,
+    end_tags: bool,
+) -> Vec<TestToken> {
     tokens
         .iter()
         .filter(|t| match t {
-            TestToken::Doctype { .. } if capture_flags.contains(TokenCaptureFlags::DOCTYPES) => {
-                true
-            }
-            TestToken::StartTag { .. }
-                if capture_flags.contains(TokenCaptureFlags::NEXT_START_TAG) =>
-            {
-                true
-            }
-            TestToken::EndTag { .. } if capture_flags.contains(TokenCaptureFlags::NEXT_END_TAG) => {
-                true
-            }
-            TestToken::Comment(_) if capture_flags.contains(TokenCaptureFlags::COMMENTS) => true,
-            TestToken::Text(_) if capture_flags.contains(TokenCaptureFlags::TEXT) => true,
-            _ => false,
+            TestToken::Doctype { .. } => content_flags.contains(TokenCaptureFlags::DOCTYPES),
+            TestToken::StartTag { .. } => start_tags,
+            TestToken::EndTag { .. } => end_tags,
+            TestToken::Comment(_) => content_flags.contains(TokenCaptureFlags::COMMENTS),
+            TestToken::Text(_) => content_flags.contains(TokenCaptureFlags::TEXT),
+            TestToken::ProcessingInstruction { .. } => false,
         })
         .cloned()
         .collect()
@@ -173,23 +178,26 @@ impl TokenCapturingTests {
         last_start_tag_name_hash: LocalNameHash,
     ) {
         [
-            TokenCaptureFlags::all(),
-            TokenCaptureFlags::NEXT_START_TAG,
-            TokenCaptureFlags::NEXT_END_TAG,
-            TokenCaptureFlags::TEXT,
-            TokenCaptureFlags::COMMENTS,
-            TokenCaptureFlags::DOCTYPES,
-            TokenCaptureFlags::empty(),
+            (TokenCaptureFlags::all(), true, true),
+            (TokenCaptureFlags::empty(), true, false),
+            (TokenCaptureFlags::empty(), false, true),
+            (TokenCaptureFlags::TEXT, false, false),
+            (TokenCaptureFlags::COMMENTS, false, false),
+            (TokenCaptureFlags::DOCTYPES, false, false),
+            (TokenCaptureFlags::empty(), false, false),
         ]
-        .iter()
-        .copied()
-        .for_each(|capture_flags| {
-            let mut expected_tokens = filter_tokens(&test.expected_tokens, capture_flags);
+        .into_iter()
+        .for_each(|(content_flags, start_tags, end_tags)| {
+            let capture_flags = (content_flags, start_tags, end_tags);
+            let mut expected_tokens =
+                filter_tokens(&test.expected_tokens, content_flags, start_tags, end_tags);
             let mut token_list = TestTokenList::default();
 
             let parsing_result = parse(
                 &test.input,
-                capture_flags,
+                content_flags,
+                start_tags,
+                end_tags,
                 initial_text_type,
                 last_start_tag_name_hash,
                 Box::new(|t| token_list.push(t)),
@@ -207,7 +215,7 @@ impl TokenCapturingTests {
             // tokens in the chain. So, for text tokens we fold both expected and actual
             // results to the single strings. It's not an ideal solution, but it's better
             // than nothing.
-            if capture_flags == TokenCaptureFlags::TEXT {
+            if content_flags == TokenCaptureFlags::TEXT {
                 actual_tokens = fold_text_tokens(actual_tokens);
                 expected_tokens = fold_text_tokens(expected_tokens);
             }

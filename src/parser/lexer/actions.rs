@@ -20,13 +20,10 @@ macro_rules! get_token_part_range {
 
 impl<S: LexemeSink> Lexer<S> {
     fn emit_eof(&mut self, context: &mut ParserContext<S>, input: &[u8]) -> ActionResult {
-        let lexeme = self.create_lexeme_with_raw_exclusive(
-            context.previously_consumed_byte_count,
-            input,
-            Some(Eof),
-        );
+        let lexeme = self
+            .create_lexeme_with_raw_exclusive(context.previously_consumed_byte_count, Some(Eof));
 
-        self.emit_lexeme(context, &lexeme)
+        self.emit_lexeme(context, input, &lexeme)
     }
 }
 
@@ -44,11 +41,10 @@ impl<S: LexemeSink> StateMachineActions for Lexer<S> {
             // lexical structure and, thus, we use exclusive range for the raw slice.
             let lexeme = self.create_lexeme_with_raw_exclusive(
                 context.previously_consumed_byte_count,
-                input,
                 Some(Text(self.last_text_type)),
             );
 
-            self.emit_lexeme(context, &lexeme)?;
+            self.emit_lexeme(context, input, &lexeme)?;
         }
 
         Ok(())
@@ -63,17 +59,14 @@ impl<S: LexemeSink> StateMachineActions for Lexer<S> {
     #[inline(never)]
     fn emit_current_token(&mut self, context: &mut ParserContext<S>, input: &[u8]) -> ActionResult {
         let token = self.current_non_tag_content_token.take();
-        let lexeme = self.create_lexeme_with_raw_inclusive(
-            context.previously_consumed_byte_count,
-            input,
-            token,
-        );
+        let lexeme =
+            self.create_lexeme_with_raw_inclusive(context.previously_consumed_byte_count, token);
 
-        self.emit_lexeme(context, &lexeme)
+        self.emit_lexeme(context, input, &lexeme)
     }
 
     #[inline(never)]
-    fn emit_tag(&mut self, context: &mut ParserContext<S>, input: &[u8]) -> ActionResult {
+    fn complete_tag(&mut self, context: &mut ParserContext<S>, input: &[u8]) -> ActionResult {
         let token = self
             .current_tag_token
             .take()
@@ -81,18 +74,15 @@ impl<S: LexemeSink> StateMachineActions for Lexer<S> {
 
         let feedback = self.try_get_tree_builder_feedback(context, &token, input)?;
 
-        let mut lexeme = self.create_lexeme_with_raw_inclusive(
-            context.previously_consumed_byte_count,
-            input,
-            token,
-        );
+        let mut lexeme =
+            self.create_lexeme_with_raw_inclusive(context.previously_consumed_byte_count, token);
 
         // NOTE: exit from any non-initial text parsing mode always happens on tag emission
         // (except for CDATA, but there is a special action to take care of it).
         self.set_last_text_type(TextType::Data);
 
         if let Some(feedback) = feedback {
-            self.handle_tree_builder_feedback(context, feedback, &lexeme)?;
+            self.handle_tree_builder_feedback(context, feedback, &lexeme, Bytes::new(input))?;
         }
 
         if let StartTag {
@@ -105,7 +95,12 @@ impl<S: LexemeSink> StateMachineActions for Lexer<S> {
             *ns = context.tree_builder_simulator.take_element_namespace();
         }
 
-        match self.emit_tag_lexeme(context, &lexeme)? {
+        // Finish the transition before reporting the tag to the sink.
+        self.set_state(self.next_text_parsing_state());
+        self.lexeme_start = lexeme.raw_range().end;
+        trace!(@output (input, &lexeme));
+
+        match self.emit_tag_lexeme(context, input, &lexeme)? {
             ParserDirective::Lex => Ok(()),
             ParserDirective::WherePossibleScanForTagsOnly => self.change_parser_directive(
                 self.lexeme_start,
@@ -122,13 +117,10 @@ impl<S: LexemeSink> StateMachineActions for Lexer<S> {
         input: &[u8],
     ) -> ActionResult {
         let token = self.current_non_tag_content_token.take();
-        let lexeme = self.create_lexeme_with_raw_exclusive(
-            context.previously_consumed_byte_count,
-            input,
-            token,
-        );
+        let lexeme =
+            self.create_lexeme_with_raw_exclusive(context.previously_consumed_byte_count, token);
 
-        self.emit_lexeme(context, &lexeme)?;
+        self.emit_lexeme(context, input, &lexeme)?;
         self.emit_eof(context, input)
     }
 
@@ -139,13 +131,10 @@ impl<S: LexemeSink> StateMachineActions for Lexer<S> {
         context: &mut ParserContext<S>,
         input: &[u8],
     ) -> ActionResult {
-        let lexeme = self.create_lexeme_with_raw_inclusive(
-            context.previously_consumed_byte_count,
-            input,
-            None,
-        );
+        let lexeme =
+            self.create_lexeme_with_raw_inclusive(context.previously_consumed_byte_count, None);
 
-        self.emit_lexeme(context, &lexeme)
+        self.emit_lexeme(context, input, &lexeme)
     }
 
     #[inline(never)]
@@ -155,13 +144,10 @@ impl<S: LexemeSink> StateMachineActions for Lexer<S> {
         input: &[u8],
     ) -> ActionResult {
         // NOTE: since we are at EOF we use exclusive range for token's raw.
-        let lexeme = self.create_lexeme_with_raw_exclusive(
-            context.previously_consumed_byte_count,
-            input,
-            None,
-        );
+        let lexeme =
+            self.create_lexeme_with_raw_exclusive(context.previously_consumed_byte_count, None);
 
-        self.emit_lexeme(context, &lexeme)?;
+        self.emit_lexeme(context, input, &lexeme)?;
         self.emit_eof(context, input)
     }
 

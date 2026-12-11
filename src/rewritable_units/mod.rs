@@ -1,7 +1,7 @@
 use std::any::Any;
 
 pub(crate) use self::mutations::{Mutations, StringChunk};
-pub(crate) use self::text_decoder::TextDecoder;
+pub(crate) use self::text_decoder::{TextDecoder, TextDecoderIter};
 pub(crate) use self::text_encoder::{IncompleteUtf8Resync, TextEncoder};
 
 pub use self::bail_out::*;

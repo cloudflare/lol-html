@@ -167,7 +167,7 @@ impl Debug for Attribute<'_> {
 }
 
 pub(crate) struct Attributes<'i> {
-    input: &'i Bytes<'i>,
+    input: Bytes<'i>,
     attribute_buffer: &'i AttributeBuffer,
     items: OnceCell<Vec<Attribute<'i>>>,
     pub(crate) encoding: &'static Encoding,
@@ -178,7 +178,7 @@ impl<'i> Attributes<'i> {
     #[inline]
     #[must_use]
     pub(super) fn new(
-        input: &'i Bytes<'i>,
+        input: Bytes<'i>,
         attribute_buffer: &'i AttributeBuffer,
         encoding: &'static Encoding,
         source_byte_offset: usize,
@@ -315,7 +315,7 @@ impl<'i> Attributes<'i> {
     }
 
     #[cfg(test)]
-    pub(crate) const fn raw_attributes(&self) -> (&'i Bytes<'i>, &'i AttributeBuffer) {
+    pub(crate) const fn raw_attributes(&self) -> (Bytes<'i>, &'i AttributeBuffer) {
         (self.input, self.attribute_buffer)
     }
 }

@@ -116,8 +116,7 @@ impl<S: TagHintSink> TagScanner<S> {
 
         Ok(match feedback {
             TreeBuilderFeedback::SwitchTextType(text_type) => {
-                // NOTE: we can't switch type immediately as we are in the middle of tag parsing.
-                // So, we need to switch later on the `emit_tag` action.
+                // Apply the change once the tag is complete.
                 self.pending_text_type_change = Some(text_type);
                 None
             }

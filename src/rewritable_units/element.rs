@@ -1007,10 +1007,9 @@ mod tests {
 
     #[test]
     fn consecutive_svg_integration_points() {
-        // A tag hint that keeps the parser in scan mode must not leave
-        // `got_flags_from_hint` set: the next integration-point tag enters the
-        // lexer via tree-builder feedback without a hint of its own, and the
-        // stale flag would make `handle_tag` skip selector matching for it.
+        // A tag hint that keeps the parser in scan mode must not leave a
+        // match pending for the next tag: tree-builder feedback can enter
+        // the lexer without sending another hint.
         let out = rewrite_element(
             b"<svg><desc>d</desc><title>t</title><foreignObject></foreignObject></svg>",
             UTF_8,
@@ -1452,6 +1451,16 @@ mod tests {
             });
 
             assert_eq!(output, "<div>");
+        }
+    }
+
+    #[test]
+    fn set_inner_content_with_unfinished_end_tag() {
+        for (html, enc) in encoded("<div><span㚴>discard</span㚴  ") {
+            let output = rewrite_element(&html, enc, "span㚴", |el| {
+                el.set_inner_content("replacement", ContentType::Text);
+            });
+            assert_eq!(output, "<div><span㚴>replacement");
         }
     }
 

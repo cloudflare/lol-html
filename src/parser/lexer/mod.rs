@@ -13,8 +13,13 @@ use crate::parser::{ParserContext, ParserDirective, ParsingAmbiguityError, TreeB
 use crate::rewriter::RewritingError;
 
 pub(crate) trait LexemeSink {
-    fn handle_tag(&mut self, lexeme: &TagLexeme<'_>) -> ActionResult<ParserDirective>;
-    fn handle_non_tag_content(&mut self, lexeme: &NonTagContentLexeme<'_>) -> ActionResult;
+    fn handle_tag(&mut self, lexeme: &TagLexeme, input: Bytes<'_>)
+    -> ActionResult<ParserDirective>;
+    fn handle_non_tag_content(
+        &mut self,
+        lexeme: &NonTagContentLexeme,
+        input: Bytes<'_>,
+    ) -> ActionResult;
 }
 
 pub(crate) type State<S> = fn(&mut Lexer<S>, context: &mut ParserContext<S>, &[u8]) -> StateResult;
@@ -86,15 +91,16 @@ impl<S: LexemeSink> Lexer<S> {
         &mut self,
         context: &mut ParserContext<S>,
         feedback: TreeBuilderFeedback,
-        lexeme: &TagLexeme<'_>,
+        lexeme: &TagLexeme,
+        input: Bytes<'_>,
     ) -> ActionResult {
         match feedback {
             TreeBuilderFeedback::SwitchTextType(text_type) => self.set_last_text_type(text_type),
             TreeBuilderFeedback::SetAllowCdata(cdata_allowed) => self.cdata_allowed = cdata_allowed,
             TreeBuilderFeedback::RequestLexeme(mut callback) => {
-                let feedback = callback(&mut context.tree_builder_simulator, lexeme);
+                let feedback = callback(&mut context.tree_builder_simulator, lexeme, input);
 
-                self.handle_tree_builder_feedback(context, feedback, lexeme)?;
+                self.handle_tree_builder_feedback(context, feedback, lexeme, input)?;
             }
             TreeBuilderFeedback::MemoryLimitExceeded(error) => {
                 return Err(RewritingError::MemoryLimitExceeded(error).into());
@@ -109,13 +115,16 @@ impl<S: LexemeSink> Lexer<S> {
     fn emit_lexeme(
         &mut self,
         context: &mut ParserContext<S>,
-        lexeme: &NonTagContentLexeme<'_>,
+        input: &[u8],
+        lexeme: &NonTagContentLexeme,
     ) -> ActionResult {
-        trace!(@output lexeme);
+        trace!(@output (input, lexeme));
 
         self.lexeme_start = lexeme.raw_range().end;
 
-        context.output_sink.handle_non_tag_content(lexeme)?;
+        context
+            .output_sink
+            .handle_non_tag_content(lexeme, Bytes::new(input))?;
         Ok(())
     }
 
@@ -123,59 +132,56 @@ impl<S: LexemeSink> Lexer<S> {
     fn emit_tag_lexeme(
         &mut self,
         context: &mut ParserContext<S>,
-        lexeme: &TagLexeme<'_>,
+        input: &[u8],
+        lexeme: &TagLexeme,
     ) -> ActionResult<ParserDirective> {
-        trace!(@output lexeme);
+        trace!(@output (input, lexeme));
 
         self.lexeme_start = lexeme.raw_range().end;
 
-        context.output_sink.handle_tag(lexeme)
+        context.output_sink.handle_tag(lexeme, Bytes::new(input))
     }
 
     #[inline]
     #[must_use]
-    fn create_lexeme_with_raw<'i, T>(
+    fn create_lexeme_with_raw<T>(
         &self,
         previously_consumed_byte_count: usize,
-        input: &'i [u8],
         token: T,
         raw_end: usize,
-    ) -> Lexeme<'i, T> {
+    ) -> Lexeme<T> {
         Lexeme::new(
             previously_consumed_byte_count,
-            Bytes::new(input),
-            token,
             Range {
                 start: self.lexeme_start,
                 end: raw_end,
             },
+            token,
         )
     }
 
     #[inline]
     #[must_use]
-    fn create_lexeme_with_raw_inclusive<'i, T>(
+    fn create_lexeme_with_raw_inclusive<T>(
         &self,
         previously_consumed_byte_count: usize,
-        input: &'i [u8],
         token: T,
-    ) -> Lexeme<'i, T> {
+    ) -> Lexeme<T> {
         let raw_end = self.pos() + 1;
 
-        self.create_lexeme_with_raw(previously_consumed_byte_count, input, token, raw_end)
+        self.create_lexeme_with_raw(previously_consumed_byte_count, token, raw_end)
     }
 
     #[inline]
     #[must_use]
-    fn create_lexeme_with_raw_exclusive<'i, T>(
+    fn create_lexeme_with_raw_exclusive<T>(
         &self,
         previously_consumed_byte_count: usize,
-        input: &'i [u8],
         token: T,
-    ) -> Lexeme<'i, T> {
+    ) -> Lexeme<T> {
         let raw_end = self.pos();
 
-        self.create_lexeme_with_raw(previously_consumed_byte_count, input, token, raw_end)
+        self.create_lexeme_with_raw(previously_consumed_byte_count, token, raw_end)
     }
 }
 

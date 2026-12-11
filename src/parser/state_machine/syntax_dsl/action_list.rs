@@ -26,6 +26,12 @@ macro_rules! action_list {
         action_list!(| $self, $ctx, $input |> $($rest)*);
     };
 
+    // A terminal action sets the next state itself.
+    ( | $self:tt, $ctx:tt, $input:ident |> return $action:ident ) => {
+        trace!(@actions $action);
+        return $self.$action($ctx, $input);
+    };
+
     // NOTE: state transition should always be in the end of the action list
     ( | $self:tt, $ctx:tt, $input:ident|> $($transition:tt)+ ) => {
         trace!(@actions $($transition)+);

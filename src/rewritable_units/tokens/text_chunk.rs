@@ -69,12 +69,12 @@ use std::fmt::{self, Debug};
 /// [`last_in_text_node`]: #method.last_in_text_node
 pub struct TextChunk<'i> {
     text: Cow<'i, str>,
-    text_type: TextType,
     last_in_text_node: bool,
     encoding: &'static Encoding,
+    source_location: SourceLocation,
+    text_type: TextType,
     mutations: Mutations,
     user_data: Box<dyn Any>,
-    source_location: SourceLocation,
 }
 
 impl<'i> TextChunk<'i> {
