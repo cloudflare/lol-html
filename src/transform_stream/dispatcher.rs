@@ -1,5 +1,5 @@
 use crate::AsciiCompatibleEncoding;
-use crate::base::{Bytes, Range, SharedEncoding, SourceLocation};
+use crate::base::{Bytes, Range, SharedEncoding};
 use crate::html::{LocalName, Namespace};
 use crate::html_content::{TextChunk, TextType};
 use crate::parser::{
@@ -8,7 +8,8 @@ use crate::parser::{
     TagTokenOutline,
 };
 use crate::rewritable_units::{
-    BailOut, DocumentEnd, Serialize, TextDecoder, ToTokenResult, Token, TokenCaptureFlags,
+    BailOut, DocumentEnd, Serialize, TextDecoder, TextDecoderIter, ToTokenResult, Token,
+    TokenCaptureFlags,
 };
 use crate::rewriter::RewritingError;
 use encoding_rs::Encoding;
@@ -205,26 +206,25 @@ where
 
     fn text_token_produced(
         &mut self,
-        text: &str,
-        encoding: &'static Encoding,
+        chunks: &mut TextDecoderIter<'_, '_>,
         text_type: TextType,
-        is_last_in_node: bool,
-        source_location: SourceLocation,
     ) -> Result<(), RewritingError> {
-        let mut token = Token::TextChunk(TextChunk::new(
-            text,
-            text_type,
-            is_last_in_node,
-            encoding,
-            source_location,
-        ));
+        while let Some(chunk) = chunks.next() {
+            let mut token = Token::TextChunk(TextChunk::new(
+                chunk.text,
+                text_type,
+                chunk.is_last,
+                chunk.encoding,
+                chunk.source_location,
+            ));
 
-        trace!(@output token);
+            trace!(@output token);
 
-        self.transform_controller.handle_token(&mut token)?;
+            self.transform_controller.handle_token(&mut token)?;
 
-        if self.emission_enabled {
-            token.into_bytes(&mut |c| self.output_sink.handle_chunk(c))?;
+            if self.emission_enabled {
+                token.into_bytes(&mut |c| self.output_sink.handle_chunk(c))?;
+            }
         }
         Ok(())
     }
@@ -307,19 +307,8 @@ where
             ToTokenResult::Text(text_type) => {
                 self.delegate.emit_chunk_before_lexeme(lexeme);
                 self.last_text_type = text_type;
-                self.text_decoder.feed_text(
-                    lexeme.spanned(),
-                    false,
-                    &mut |text, is_last, encoding, source_location| {
-                        self.delegate.text_token_produced(
-                            text,
-                            encoding,
-                            self.last_text_type,
-                            is_last,
-                            source_location,
-                        )
-                    },
-                )?;
+                let mut chunks = self.text_decoder.feed_text(lexeme.spanned(), false);
+                self.delegate.text_token_produced(&mut chunks, text_type)?;
                 self.delegate.consume_lexeme(lexeme);
             }
             ToTokenResult::None => {}
@@ -393,16 +382,11 @@ where
     /// Emit text chunk with is_last_in_node
     #[inline]
     fn flush_pending_captured_text(&mut self) -> Result<(), RewritingError> {
-        self.text_decoder
-            .flush_pending(&mut |text, is_last, encoding, source_location| {
-                self.delegate.text_token_produced(
-                    text,
-                    encoding,
-                    self.last_text_type,
-                    is_last,
-                    source_location,
-                )
-            })
+        if let Some(mut pending) = self.text_decoder.flush_pending() {
+            self.delegate
+                .text_token_produced(&mut pending, self.last_text_type)?;
+        }
+        Ok(())
     }
 
     pub fn flush_remaining_input(&mut self, input: &[u8], consumed_byte_count: usize) {
