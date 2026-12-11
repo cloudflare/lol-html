@@ -10,21 +10,9 @@ pub(crate) enum ToTokenResult<'i> {
     None,
 }
 
-pub(crate) trait ToToken {
-    fn to_token(
-        &self,
-        capture_flags: &mut TokenCaptureFlags,
-        encoding: &'static Encoding,
-    ) -> ToTokenResult<'_>;
-}
-
-impl ToToken for TagLexeme<'_> {
+impl TagLexeme<'_> {
     #[inline]
-    fn to_token(
-        &self,
-        capture_flags: &mut TokenCaptureFlags,
-        encoding: &'static Encoding,
-    ) -> ToTokenResult<'_> {
+    pub(crate) fn to_token(&self, encoding: &'static Encoding) -> Token<'_> {
         match *self.token_outline() {
             TagTokenOutline::StartTag {
                 name,
@@ -32,39 +20,27 @@ impl ToToken for TagLexeme<'_> {
                 ns,
                 self_closing,
                 ..
-            } if capture_flags.contains(TokenCaptureFlags::NEXT_START_TAG) => {
-                // NOTE: clear the flag once we've seen required start tag.
-                capture_flags.remove(TokenCaptureFlags::NEXT_START_TAG);
-                ToTokenResult::Token(StartTag::new_token(
-                    self.part(name),
-                    Attributes::new(self.input(), attributes, encoding, self.input_byte_offset()),
-                    ns,
-                    self_closing,
-                    self.spanned().into(),
-                ))
-            }
-
-            TagTokenOutline::EndTag { name, .. }
-                if capture_flags.contains(TokenCaptureFlags::NEXT_END_TAG) =>
-            {
-                // NOTE: clear the flag once we've seen required end tag.
-                capture_flags.remove(TokenCaptureFlags::NEXT_END_TAG);
-                ToTokenResult::Token(EndTag::new_token(
-                    self.part(name),
-                    self.spanned().into(),
-                    encoding,
-                ))
-            }
-            _ => ToTokenResult::None,
+            } => StartTag::new_token(
+                self.part(name),
+                Attributes::new(self.input(), attributes, encoding, self.input_byte_offset()),
+                ns,
+                self_closing,
+                self.spanned().into(),
+            ),
+            TagTokenOutline::EndTag { name, .. } => EndTag::new_token(
+                self.part(name),
+                self.spanned().into(),
+                encoding,
+            ),
         }
     }
 }
 
-impl ToToken for NonTagContentLexeme<'_> {
+impl NonTagContentLexeme<'_> {
     #[inline]
-    fn to_token(
+    pub(crate) fn to_token(
         &self,
-        capture_flags: &mut TokenCaptureFlags,
+        capture_flags: TokenCaptureFlags,
         encoding: &'static Encoding,
     ) -> ToTokenResult<'_> {
         match self.token_outline() {

@@ -7,7 +7,8 @@ mod vm_tests {
     use crate::rewriter::AsciiCompatibleEncoding;
     use crate::selectors_vm::*;
     use crate::transform_stream::{
-        StartTagHandlingResult, TransformController, TransformStream, TransformStreamSettings,
+        StartTagHandlingResult, TagCaptureFlags, TransformController, TransformStream,
+        TransformStreamSettings,
     };
     use encoding_rs::{Encoding, UTF_8};
     use hashbrown::HashMap;
@@ -33,7 +34,7 @@ mod vm_tests {
     struct TestTransformController<T: FnMut(&mut Token<'_>)>(T);
 
     impl<T: FnMut(&mut Token<'_>)> TransformController for TestTransformController<T> {
-        fn initial_capture_flags(&self) -> TokenCaptureFlags {
+        fn initial_content_capture(&self) -> TokenCaptureFlags {
             TokenCaptureFlags::all()
         }
 
@@ -42,11 +43,17 @@ mod vm_tests {
             _: LocalName<'_>,
             _: Namespace,
         ) -> StartTagHandlingResult<Self> {
-            Ok(TokenCaptureFlags::NEXT_START_TAG)
+            Ok(TagCaptureFlags {
+                content: TokenCaptureFlags::empty(),
+                capture_tag: true,
+            })
         }
 
-        fn handle_end_tag(&mut self, _: LocalName<'_>) -> TokenCaptureFlags {
-            TokenCaptureFlags::all()
+        fn handle_end_tag(&mut self, _: LocalName<'_>) -> TagCaptureFlags {
+            TagCaptureFlags {
+                content: TokenCaptureFlags::all(),
+                capture_tag: true,
+            }
         }
 
         fn handle_end(&mut self, _: &mut DocumentEnd<'_>) -> Result<(), RewritingError> {

@@ -8,7 +8,9 @@ use crate::rewritable_units::{BailOut, DocumentEnd, Token, TokenCaptureFlags};
 use crate::selectors_vm::{
     Ast, AuxStartTagInfoRequest, DenseHashSet, ElementData, SelectorMatchingVm, VmError,
 };
-use crate::transform_stream::{DispatcherError, StartTagHandlingResult, TransformController};
+use crate::transform_stream::{
+    DispatcherError, StartTagHandlingResult, TagCaptureFlags, TransformController,
+};
 
 pub(crate) struct ElementDescriptor {
     pub matched_content_handlers: DenseHashSet,
@@ -117,21 +119,16 @@ impl<H: HandlerTypes> HtmlRewriteController<'_, H> {
                 aux_info_req(vm, aux_info, &mut match_handler)
                     .map_err(RewritingError::MemoryLimitExceeded)?;
 
-                Ok(this.get_capture_flags())
+                Ok(this.handlers_dispatcher.tag_capture_flags(false))
             },
         )))
-    }
-
-    #[inline]
-    fn get_capture_flags(&self) -> TokenCaptureFlags {
-        self.handlers_dispatcher.get_token_capture_flags()
     }
 }
 
 impl<H: HandlerTypes> TransformController for HtmlRewriteController<'_, H> {
     #[inline]
-    fn initial_capture_flags(&self) -> TokenCaptureFlags {
-        self.get_capture_flags()
+    fn initial_content_capture(&self) -> TokenCaptureFlags {
+        self.handlers_dispatcher.content_capture_flags()
     }
 
     fn handle_start_tag(
@@ -139,32 +136,32 @@ impl<H: HandlerTypes> TransformController for HtmlRewriteController<'_, H> {
         local_name: LocalName<'_>,
         ns: Namespace,
     ) -> StartTagHandlingResult<Self> {
-        match self.selector_matching_vm {
-            Some(ref mut vm) => {
-                let mut match_handler = |m| self.handlers_dispatcher.start_matching(&m);
+        // Without selectors there is no open element stack to maintain.
+        if let Some(vm) = &mut self.selector_matching_vm {
+            let mut match_handler = |m| self.handlers_dispatcher.start_matching(&m);
 
-                match vm.exec_for_start_tag(local_name, ns, &mut match_handler) {
-                    Ok(()) => Ok(self.get_capture_flags()),
-                    Err(VmError::InfoRequest(req)) => Self::respond_to_aux_info_request(req),
-                    Err(VmError::MemoryLimitExceeded(e)) => Err(DispatcherError::RewritingError(
+            match vm.exec_for_start_tag(local_name, ns, &mut match_handler) {
+                Ok(()) => {}
+                Err(VmError::InfoRequest(req)) => return Self::respond_to_aux_info_request(req),
+                Err(VmError::MemoryLimitExceeded(e)) => {
+                    return Err(DispatcherError::RewritingError(
                         RewritingError::MemoryLimitExceeded(e),
-                    )),
+                    ));
                 }
             }
-            // NOTE: fast path - we can skip executing selector matching VM completely
-            // and don't need to maintain open element stack if we don't have any selectors.
-            None => Ok(self.get_capture_flags()),
         }
+
+        Ok(self.handlers_dispatcher.tag_capture_flags(false))
     }
 
-    fn handle_end_tag(&mut self, local_name: LocalName<'_>) -> TokenCaptureFlags {
-        if let Some(ref mut vm) = self.selector_matching_vm {
+    fn handle_end_tag(&mut self, local_name: LocalName<'_>) -> TagCaptureFlags {
+        if let Some(vm) = &mut self.selector_matching_vm {
             vm.exec_for_end_tag(local_name, |elem_desc| {
                 self.handlers_dispatcher.stop_matching(elem_desc);
             });
         }
 
-        self.get_capture_flags()
+        self.handlers_dispatcher.tag_capture_flags(true)
     }
 
     #[inline]

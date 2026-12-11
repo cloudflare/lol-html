@@ -7,9 +7,9 @@ use crate::parser::{
     NonTagContentTokenOutline, ParserDirective, ParserOutputSink, TagHintSink, TagLexeme,
     TagTokenOutline,
 };
-use crate::rewritable_units::TextDecoder;
-use crate::rewritable_units::ToTokenResult;
-use crate::rewritable_units::{BailOut, DocumentEnd, Serialize, ToToken, Token, TokenCaptureFlags};
+use crate::rewritable_units::{
+    BailOut, DocumentEnd, Serialize, TextDecoder, ToTokenResult, Token, TokenCaptureFlags,
+};
 use crate::rewriter::RewritingError;
 use encoding_rs::Encoding;
 
@@ -20,7 +20,7 @@ pub(crate) struct AuxStartTagInfo<'i> {
 }
 
 type AuxStartTagInfoRequest<C> =
-    Box<dyn FnOnce(&mut C, AuxStartTagInfo<'_>) -> ActionResult<TokenCaptureFlags> + Send>;
+    Box<dyn FnOnce(&mut C, AuxStartTagInfo<'_>) -> ActionResult<TagCaptureFlags> + Send>;
 
 // Pub only for integration tests
 #[allow(private_interfaces)]
@@ -29,18 +29,25 @@ pub enum DispatcherError<C> {
     RewritingError(RewritingError),
 }
 
+/// Capture demand for the current tag and the content that follows it.
+#[derive(Clone, Copy)]
+pub struct TagCaptureFlags {
+    pub content: TokenCaptureFlags,
+    pub capture_tag: bool,
+}
+
 // Pub only for integration tests
-pub type StartTagHandlingResult<C> = Result<TokenCaptureFlags, DispatcherError<C>>;
+pub type StartTagHandlingResult<C> = Result<TagCaptureFlags, DispatcherError<C>>;
 
 // Pub only for integration tests
 pub trait TransformController: Sized {
-    fn initial_capture_flags(&self) -> TokenCaptureFlags;
+    fn initial_content_capture(&self) -> TokenCaptureFlags;
     fn handle_start_tag(
         &mut self,
         name: LocalName<'_>,
         ns: Namespace,
     ) -> StartTagHandlingResult<Self>;
-    fn handle_end_tag(&mut self, name: LocalName<'_>) -> TokenCaptureFlags;
+    fn handle_end_tag(&mut self, name: LocalName<'_>) -> TagCaptureFlags;
     fn handle_token(&mut self, token: &mut Token<'_>) -> Result<(), RewritingError>;
     fn handle_end(&mut self, document_end: &mut DocumentEnd<'_>) -> Result<(), RewritingError>;
     fn should_emit_content(&self) -> bool;
@@ -80,12 +87,31 @@ impl<F: FnMut(&[u8])> OutputSink for F {
 // Pub only for integration tests
 pub struct Dispatcher<C, O> {
     delegate: DispatcherDelegate<C, O>,
+    content_capture: TokenCaptureFlags,
     text_decoder: TextDecoder,
     last_text_type: TextType,
-    got_flags_from_hint: bool,
-    pending_element_aux_info_req: Option<AuxStartTagInfoRequest<C>>,
+    tag_match: TagMatch<C>,
     encoding: AsciiCompatibleEncoding,
     next_encoding: SharedEncoding,
+}
+
+#[derive(Default)]
+enum TagMatch<C> {
+    #[default]
+    Unmatched,
+    Matched {
+        capture_tag: bool,
+    },
+    NeedsAttributes(AuxStartTagInfoRequest<C>),
+}
+
+#[inline]
+fn content_directive(capture: TokenCaptureFlags) -> ParserDirective {
+    if capture.is_empty() {
+        ParserDirective::WherePossibleScanForTagsOnly
+    } else {
+        ParserDirective::Lex
+    }
 }
 
 /// Fields split out of `Dispatcher` for borrow checking of event handlers
@@ -93,7 +119,6 @@ struct DispatcherDelegate<C, O> {
     transform_controller: C,
     output_sink: O,
     remaining_content_start: usize,
-    capture_flags: TokenCaptureFlags,
     emission_enabled: bool,
 }
 
@@ -208,6 +233,19 @@ where
     fn should_stop_removing_element_content(&self) -> bool {
         !self.emission_enabled && self.transform_controller.should_emit_content()
     }
+
+    /// Re-enable emission at the end tag that closes removed content.
+    #[inline]
+    fn stop_removing_content_at(&mut self, range_start: usize) {
+        self.emission_enabled = true;
+        self.remaining_content_start = range_start;
+    }
+
+    /// Refresh whether output should be emitted after handlers have run.
+    #[inline]
+    fn update_emission(&mut self) {
+        self.emission_enabled = self.transform_controller.should_emit_content();
+    }
 }
 
 impl<C, O> Dispatcher<C, O>
@@ -216,30 +254,30 @@ where
     O: OutputSink,
 {
     #[inline]
-    pub fn new(
+    pub(super) fn new(
         transform_controller: C,
         mut output_sink: O,
         encoding: AsciiCompatibleEncoding,
         next_encoding: SharedEncoding,
-    ) -> Self {
-        let capture_flags = transform_controller.initial_capture_flags();
+    ) -> (Self, ParserDirective) {
+        let content_capture = transform_controller.initial_content_capture();
         output_sink.set_encoding(encoding);
 
-        Self {
+        let dispatcher = Self {
             delegate: DispatcherDelegate {
                 transform_controller,
                 output_sink,
-                capture_flags,
                 remaining_content_start: 0,
                 emission_enabled: true,
             },
+            content_capture,
             text_decoder: TextDecoder::new(encoding),
             last_text_type: TextType::Data,
+            tag_match: TagMatch::Unmatched,
             encoding,
-            got_flags_from_hint: false,
-            pending_element_aux_info_req: None,
             next_encoding,
-        }
+        };
+        (dispatcher, content_directive(content_capture))
     }
 
     fn flush_encoding_change(&mut self) {
@@ -252,12 +290,13 @@ where
         }
     }
 
-    #[inline(never)]
-    fn try_produce_token_from_lexeme<'i, T>(&mut self, lexeme: &Lexeme<'i, T>) -> ActionResult
-    where
-        Lexeme<'i, T>: ToToken,
-    {
-        match lexeme.to_token(&mut self.delegate.capture_flags, self.encoding.get()) {
+    #[inline]
+    fn handle_lexeme_capture<T>(
+        &mut self,
+        lexeme: &Lexeme<'_, T>,
+        captured: ToTokenResult<'_>,
+    ) -> ActionResult {
+        match captured {
             ToTokenResult::Token(token) => {
                 self.delegate.emit_chunk_before_lexeme(lexeme);
                 self.delegate.token_produced(token)?;
@@ -288,104 +327,67 @@ where
         Ok(())
     }
 
-    #[inline]
-    const fn get_next_parser_directive(&self) -> ParserDirective {
-        if !self.delegate.capture_flags.is_empty() {
-            ParserDirective::Lex
-        } else {
-            ParserDirective::WherePossibleScanForTagsOnly
-        }
-    }
-
-    fn adjust_capture_flags_for_tag_lexeme(&mut self, lexeme: &TagLexeme<'_>) -> ActionResult {
+    fn match_tag_lexeme(&mut self, lexeme: &TagLexeme<'_>) -> ActionResult<bool> {
         let input = lexeme.input();
-
-        macro_rules! get_flags_from_aux_info_res {
-            ($handler:expr, $attributes:expr, $self_closing:expr) => {
-                $handler(
-                    &mut self.delegate.transform_controller,
-                    AuxStartTagInfo {
-                        input,
-                        attr_buffer: $attributes,
-                        self_closing: $self_closing,
-                    },
-                )
-            };
-        }
-
-        let capture_flags = match self.pending_element_aux_info_req.take() {
-            // NOTE: tag hint was produced for the tag, but
-            // attributes and self closing flag were requested.
-            Some(aux_info_req) => match *lexeme.token_outline() {
-                TagTokenOutline::StartTag {
-                    ref attributes,
-                    self_closing,
-                    ..
-                } => {
-                    get_flags_from_aux_info_res!(aux_info_req, &attributes, self_closing)
-                }
-                TagTokenOutline::EndTag { .. } => Err(ActionError::internal(
-                    "Tag should be a start tag at this point",
-                )),
-            },
-
-            // NOTE: tag hint hasn't been produced for the tag, because
-            // parser is not in the tag scan mode.
-            None => match *lexeme.token_outline() {
+        let controller = &mut self.delegate.transform_controller;
+        let result = match std::mem::take(&mut self.tag_match) {
+            TagMatch::Matched { capture_tag } => return Ok(capture_tag),
+            TagMatch::NeedsAttributes(request) => Err(DispatcherError::InfoRequest(request)),
+            TagMatch::Unmatched => match *lexeme.token_outline() {
                 TagTokenOutline::StartTag {
                     name,
                     name_hash,
                     ns,
-                    ref attributes,
-                    self_closing,
-                } => {
-                    let name = LocalName::new(input, name, name_hash);
-
-                    match self
-                        .delegate
-                        .transform_controller
-                        .handle_start_tag(name, ns)
-                    {
-                        Ok(flags) => Ok(flags),
-                        Err(DispatcherError::InfoRequest(aux_info_req)) => {
-                            get_flags_from_aux_info_res!(aux_info_req, &attributes, self_closing)
-                        }
-                        Err(DispatcherError::RewritingError(e)) => Err(e.into()),
-                    }
-                }
-
+                    ..
+                } => controller.handle_start_tag(LocalName::new(input, name, name_hash), ns),
                 TagTokenOutline::EndTag { name, name_hash } => {
-                    let name = LocalName::new(input, name, name_hash);
-                    Ok(self.delegate.transform_controller.handle_end_tag(name))
+                    Ok(controller.handle_end_tag(LocalName::new(input, name, name_hash)))
                 }
             },
         };
 
-        match capture_flags {
-            Ok(flags) => {
-                self.delegate.capture_flags = flags;
-                Ok(())
+        let capture = match result {
+            Ok(capture) => capture,
+            Err(DispatcherError::InfoRequest(request)) => {
+                let TagTokenOutline::StartTag {
+                    attributes,
+                    self_closing,
+                    ..
+                } = lexeme.token_outline()
+                else {
+                    return Err(ActionError::internal(
+                        "Tag should be a start tag at this point",
+                    ));
+                };
+                request(
+                    controller,
+                    AuxStartTagInfo {
+                        input,
+                        attr_buffer: attributes,
+                        self_closing: *self_closing,
+                    },
+                )?
             }
-            Err(e) => Err(e),
-        }
+            Err(DispatcherError::RewritingError(e)) => return Err(e.into()),
+        };
+
+        self.content_capture = capture.content;
+        Ok(capture.capture_tag)
     }
 
     #[inline]
-    fn apply_capture_flags_from_hint_and_get_next_parser_directive(
-        &mut self,
-        flags: TokenCaptureFlags,
-    ) -> ParserDirective {
-        self.delegate.capture_flags = flags;
-        let directive = self.get_next_parser_directive();
-        // NOTE: `got_flags_from_hint` tells the lexer's `handle_tag` that selector
-        // matching already ran for the tag it is about to emit. That is only true
-        // when the scanner is actually switching to the lexer for this tag. If the
-        // hint keeps us in scan mode we must clear it, otherwise a subsequent tag
-        // that enters the lexer via tree-builder `RequestLexeme` feedback (which
-        // emits no hint of its own) would inherit the stale flag and skip selector
-        // matching entirely.
-        self.got_flags_from_hint = matches!(directive, ParserDirective::Lex);
-        directive
+    fn finish_tag_hint(&mut self, capture: TagCaptureFlags) -> ParserDirective {
+        self.content_capture = capture.content;
+        if capture.capture_tag || !capture.content.is_empty() {
+            self.tag_match = TagMatch::Matched {
+                capture_tag: capture.capture_tag,
+            };
+            ParserDirective::Lex
+        } else {
+            // A later tree-builder request can enter Lex without a hint of its own.
+            // Only remember matching progress when the lexer will see this tag.
+            ParserDirective::WherePossibleScanForTagsOnly
+        }
     }
 
     /// Emit text chunk with is_last_in_node
@@ -457,26 +459,25 @@ where
         // Otherwise, transform controller can enable or disable text handlers too early.
         // In case of start tag, newly matched element text handlers
         // will receive leftovers from the previous match. And, in case of end tag,
-        // handlers will be disabled before the receive the finalizing chunk.
+        // handlers will be disabled before they receive the finalizing chunk.
         self.flush_pending_captured_text()?;
 
-        if self.got_flags_from_hint {
-            self.got_flags_from_hint = false;
-        } else {
-            self.adjust_capture_flags_for_tag_lexeme(lexeme)?;
-        }
+        let capture_tag = self.match_tag_lexeme(lexeme)?;
 
         if let TagTokenOutline::EndTag { .. } = lexeme.token_outline()
             && self.delegate.should_stop_removing_element_content()
         {
-            self.delegate.emission_enabled = true;
-            self.delegate.remaining_content_start = lexeme.raw_range().start;
+            self.delegate
+                .stop_removing_content_at(lexeme.raw_range().start);
         }
 
-        self.try_produce_token_from_lexeme(lexeme)?;
-        self.delegate.emission_enabled = self.delegate.transform_controller.should_emit_content();
+        if capture_tag {
+            let token = lexeme.to_token(self.encoding.get());
+            self.handle_lexeme_capture(lexeme, ToTokenResult::Token(token))?;
+        }
+        self.delegate.update_emission();
 
-        Ok(self.get_next_parser_directive())
+        Ok(content_directive(self.content_capture))
     }
 
     #[inline]
@@ -486,7 +487,9 @@ where
             // when it's None, it still needs a flush for CDATA
             _ => self.flush_pending_captured_text()?,
         }
-        self.try_produce_token_from_lexeme(lexeme)
+
+        let captured = lexeme.to_token(self.content_capture, self.encoding.get());
+        self.handle_lexeme_capture(lexeme, captured)
     }
 }
 
@@ -505,13 +508,9 @@ where
             .transform_controller
             .handle_start_tag(name, ns)
         {
-            Ok(flags) => {
-                Ok(self.apply_capture_flags_from_hint_and_get_next_parser_directive(flags))
-            }
-            Err(DispatcherError::InfoRequest(aux_info_req)) => {
-                self.got_flags_from_hint = false;
-                self.pending_element_aux_info_req = Some(aux_info_req);
-
+            Ok(capture) => Ok(self.finish_tag_hint(capture)),
+            Err(DispatcherError::InfoRequest(request)) => {
+                self.tag_match = TagMatch::NeedsAttributes(request);
                 Ok(ParserDirective::Lex)
             }
             Err(DispatcherError::RewritingError(e)) => Err(e),
@@ -524,17 +523,16 @@ where
     ) -> Result<ParserDirective, RewritingError> {
         self.flush_pending_captured_text()?;
 
-        let mut flags = self.delegate.transform_controller.handle_end_tag(name);
+        let mut capture = self.delegate.transform_controller.handle_end_tag(name);
 
         // NOTE: if emission was disabled (i.e. we've been removing element content)
-        // we need to request the end tag lexeme, to ensure that we have it.
-        // Otherwise, if we have unfinished end tag in the end of input we'll emit
-        // it where we shouldn't.
+        // the end tag lexeme must be consumed, otherwise an unfinished end tag
+        // in the end of input will be emitted where it shouldn't be.
         if self.delegate.should_stop_removing_element_content() {
-            flags |= TokenCaptureFlags::NEXT_END_TAG;
+            capture.capture_tag = true;
         }
 
-        Ok(self.apply_capture_flags_from_hint_and_get_next_parser_directive(flags))
+        Ok(self.finish_tag_hint(capture))
     }
 }
 

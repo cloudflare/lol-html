@@ -3,11 +3,11 @@ mod dispatcher;
 use self::dispatcher::Dispatcher;
 pub use self::dispatcher::OutputSink;
 pub(crate) use self::dispatcher::{AuxStartTagInfo, DispatcherError};
-pub use self::dispatcher::{StartTagHandlingResult, TransformController};
+pub use self::dispatcher::{StartTagHandlingResult, TagCaptureFlags, TransformController};
 use crate::AsciiCompatibleEncoding;
 use crate::base::SharedEncoding;
 use crate::memory::{Arena, SharedMemoryLimiter};
-use crate::parser::{Parser, ParserDirective};
+use crate::parser::Parser;
 use crate::rewriter::RewritingError;
 
 // Pub only for integration tests
@@ -46,17 +46,7 @@ where
     O: OutputSink,
 {
     pub fn new(settings: TransformStreamSettings<C, O>) -> Self {
-        let initial_parser_directive = if settings
-            .transform_controller
-            .initial_capture_flags()
-            .is_empty()
-        {
-            ParserDirective::WherePossibleScanForTagsOnly
-        } else {
-            ParserDirective::Lex
-        };
-
-        let dispatcher = Dispatcher::new(
+        let (dispatcher, initial_parser_directive) = Dispatcher::new(
             settings.transform_controller,
             settings.output_sink,
             settings.encoding,

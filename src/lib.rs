@@ -206,12 +206,12 @@ cfg_if! {
         pub mod selectors_vm;
 
         pub use self::transform_stream::{
-            StartTagHandlingResult, TransformController, TransformStream,
+            StartTagHandlingResult, TagCaptureFlags, TransformController, TransformStream,
             TransformStreamSettings
         };
 
         pub use self::rewritable_units::{
-            EndTag, Serialize, StartTag, Token, TokenCaptureFlags,
+            TokenCaptureFlags, EndTag, Serialize, StartTag, Token,
         };
 
         pub use self::memory::SharedMemoryLimiter;
