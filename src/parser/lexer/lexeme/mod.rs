@@ -6,36 +6,28 @@ use std::fmt::{self, Debug};
 
 pub(crate) use self::token_outline::*;
 
-pub(crate) struct Lexeme<'i, T> {
+pub(crate) struct Lexeme<T> {
     /// number of bytes before the input
     previously_consumed_byte_count: usize,
-    input: Bytes<'i>,
     raw_range: Range,
     pub(super) token_outline: T,
 }
 
-pub type TagLexeme<'i> = Lexeme<'i, TagTokenOutline>;
+pub type TagLexeme = Lexeme<TagTokenOutline>;
 /// The `NonTagContentTokenOutline` is `None` for CDATA markup, which is emitted, but not via tokens
-pub type NonTagContentLexeme<'i> = Lexeme<'i, Option<NonTagContentTokenOutline>>;
+pub type NonTagContentLexeme = Lexeme<Option<NonTagContentTokenOutline>>;
 
-impl<'i, T> Lexeme<'i, T> {
+impl<T> Lexeme<T> {
     pub const fn new(
         previously_consumed_byte_count: usize,
-        input: Bytes<'i>,
-        token_outline: T,
         raw_range: Range,
+        token_outline: T,
     ) -> Self {
-        Lexeme {
+        Self {
             previously_consumed_byte_count,
-            input,
             raw_range,
             token_outline,
         }
-    }
-
-    #[inline]
-    pub const fn input(&self) -> Bytes<'i> {
-        self.input
     }
 
     #[inline]
@@ -54,48 +46,34 @@ impl<'i, T> Lexeme<'i, T> {
     }
 
     #[inline]
-    pub fn part(&self, range: Range) -> Bytes<'_> {
-        self.input.slice(range)
+    pub fn part<'i>(&self, input: Bytes<'i>, range: Range) -> Bytes<'i> {
+        input.slice(range)
     }
 
     #[inline]
-    pub fn opt_part(&self, range: Option<Range>) -> Option<Bytes<'_>> {
-        self.input.opt_slice(range)
+    pub fn opt_part<'i>(&self, input: Bytes<'i>, range: Option<Range>) -> Option<Bytes<'i>> {
+        input.opt_slice(range)
     }
 
     #[inline]
-    pub fn spanned(&self) -> Spanned<Bytes<'_>> {
+    pub fn raw<'i>(&self, input: Bytes<'i>) -> Bytes<'i> {
+        input.slice(self.raw_range)
+    }
+
+    #[inline]
+    pub fn spanned<'i>(&self, input: Bytes<'i>) -> Spanned<Bytes<'i>> {
         Spanned::new(
             self.previously_consumed_byte_count + self.raw_range.start,
-            self.raw(),
+            self.raw(input),
         )
-    }
-
-    #[inline]
-    pub fn raw(&self) -> Bytes<'_> {
-        self.input.slice(self.raw_range())
     }
 }
 
-impl<T: Debug> Debug for Lexeme<'_, T> {
+impl<T: Debug> Debug for Lexeme<T> {
     #[cold]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // as_debug_string() is UTF-8, and the range for the input encoding is not guaranteed to match it
-        let (before_raw, rest) = self.input.split_at(self.raw_range.start);
-        let (raw, after_raw) = rest.split_at(self.raw_range.end - self.raw_range.start);
-
         f.debug_struct("Lexeme")
-            .field(
-                "raw",
-                &format_args!(
-                    "{}|{}|{}|{}|{}",
-                    before_raw.as_debug_string(),
-                    self.raw_range.start,
-                    raw.as_debug_string(),
-                    self.raw_range.end,
-                    after_raw.as_debug_string(),
-                ),
-            )
+            .field("raw_range", &self.raw_range)
             .field("token_outline", self.token_outline())
             .finish()
     }

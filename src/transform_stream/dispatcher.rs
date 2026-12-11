@@ -166,7 +166,7 @@ where
     /// losing them.
     ///
     /// [`consume_lexeme()`]: Self::consume_lexeme
-    fn emit_chunk_before_lexeme<T>(&mut self, lexeme: &Lexeme<'_, T>) {
+    fn emit_chunk_before_lexeme<T>(&mut self, lexeme: &Lexeme<T>, input: Bytes<'_>) {
         let lexeme_range = lexeme.raw_range();
 
         let chunk_range = Range {
@@ -174,7 +174,7 @@ where
             end: lexeme_range.start,
         };
 
-        let chunk = lexeme.input().slice(chunk_range);
+        let chunk = input.slice(chunk_range);
 
         if self.emission_enabled && !chunk.is_empty() {
             self.output_sink.handle_chunk(&chunk);
@@ -188,7 +188,7 @@ where
     /// [`emit_chunk_before_lexeme()`].
     ///
     /// [`emit_chunk_before_lexeme()`]: Self::emit_chunk_before_lexeme
-    fn consume_lexeme<T>(&mut self, lexeme: &Lexeme<'_, T>) {
+    fn consume_lexeme<T>(&mut self, lexeme: &Lexeme<T>) {
         self.remaining_content_start = lexeme.raw_range().end;
     }
 
@@ -293,22 +293,25 @@ where
     #[inline]
     fn handle_lexeme_capture<T>(
         &mut self,
-        lexeme: &Lexeme<'_, T>,
+        lexeme: &Lexeme<T>,
+        input: Bytes<'_>,
         captured: ToTokenResult<'_>,
     ) -> ActionResult {
         match captured {
             ToTokenResult::Token(token) => {
-                self.delegate.emit_chunk_before_lexeme(lexeme);
+                self.delegate.emit_chunk_before_lexeme(lexeme, input);
                 self.delegate.token_produced(token)?;
                 self.delegate.consume_lexeme(lexeme);
                 // handler for <meta charset> may have changed encoding
                 self.flush_encoding_change();
             }
             ToTokenResult::Text(text_type) => {
-                self.delegate.emit_chunk_before_lexeme(lexeme);
+                self.delegate.emit_chunk_before_lexeme(lexeme, input);
                 self.last_text_type = text_type;
-                let mut chunks = self.text_decoder.feed_text(lexeme.spanned(), false);
+
+                let mut chunks = self.text_decoder.feed_text(lexeme.spanned(input), false);
                 self.delegate.text_token_produced(&mut chunks, text_type)?;
+
                 self.delegate.consume_lexeme(lexeme);
             }
             ToTokenResult::None => {}
@@ -316,8 +319,7 @@ where
         Ok(())
     }
 
-    fn match_tag_lexeme(&mut self, lexeme: &TagLexeme<'_>) -> ActionResult<bool> {
-        let input = lexeme.input();
+    fn match_tag_lexeme(&mut self, lexeme: &TagLexeme, input: Bytes<'_>) -> ActionResult<bool> {
         let controller = &mut self.delegate.transform_controller;
         let result = match std::mem::take(&mut self.tag_match) {
             TagMatch::Matched { capture_tag } => return Ok(capture_tag),
@@ -438,7 +440,11 @@ where
     C: TransformController,
     O: OutputSink,
 {
-    fn handle_tag(&mut self, lexeme: &TagLexeme<'_>) -> ActionResult<ParserDirective> {
+    fn handle_tag(
+        &mut self,
+        lexeme: &TagLexeme,
+        input: Bytes<'_>,
+    ) -> ActionResult<ParserDirective> {
         // NOTE: flush pending text before reporting tag to the transform controller.
         // Otherwise, transform controller can enable or disable text handlers too early.
         // In case of start tag, newly matched element text handlers
@@ -446,7 +452,7 @@ where
         // handlers will be disabled before they receive the finalizing chunk.
         self.flush_pending_captured_text()?;
 
-        let capture_tag = self.match_tag_lexeme(lexeme)?;
+        let capture_tag = self.match_tag_lexeme(lexeme, input)?;
 
         if let TagTokenOutline::EndTag { .. } = lexeme.token_outline()
             && self.delegate.should_stop_removing_element_content()
@@ -456,8 +462,8 @@ where
         }
 
         if capture_tag {
-            let token = lexeme.to_token(self.encoding.get());
-            self.handle_lexeme_capture(lexeme, ToTokenResult::Token(token))?;
+            let token = lexeme.to_token(input, self.encoding.get());
+            self.handle_lexeme_capture(lexeme, input, ToTokenResult::Token(token))?;
         }
         self.delegate.update_emission();
 
@@ -465,15 +471,19 @@ where
     }
 
     #[inline]
-    fn handle_non_tag_content(&mut self, lexeme: &NonTagContentLexeme<'_>) -> ActionResult {
+    fn handle_non_tag_content(
+        &mut self,
+        lexeme: &NonTagContentLexeme,
+        input: Bytes<'_>,
+    ) -> ActionResult {
         match lexeme.token_outline() {
             Some(NonTagContentTokenOutline::Text(_)) => {}
             // when it's None, it still needs a flush for CDATA
             _ => self.flush_pending_captured_text()?,
         }
 
-        let captured = lexeme.to_token(self.content_capture, self.encoding.get());
-        self.handle_lexeme_capture(lexeme, captured)
+        let captured = lexeme.to_token(input, self.content_capture, self.encoding.get());
+        self.handle_lexeme_capture(lexeme, input, captured)
     }
 }
 

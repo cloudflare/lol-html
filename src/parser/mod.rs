@@ -160,16 +160,21 @@ cfg_if! {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::base::Bytes;
     use crate::html::{LocalName, Namespace};
 
     struct Sink;
 
     impl LexemeSink for Sink {
-        fn handle_tag(&mut self, _: &TagLexeme<'_>) -> ActionResult<ParserDirective> {
+        fn handle_tag(&mut self, _: &TagLexeme, _: Bytes<'_>) -> ActionResult<ParserDirective> {
             Ok(ParserDirective::Lex)
         }
 
-        fn handle_non_tag_content(&mut self, _: &NonTagContentLexeme<'_>) -> ActionResult {
+        fn handle_non_tag_content(
+            &mut self,
+            _: &NonTagContentLexeme,
+            _: Bytes<'_>,
+        ) -> ActionResult {
             Ok(())
         }
     }
