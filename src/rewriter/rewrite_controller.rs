@@ -141,6 +141,9 @@ impl<H: HandlerTypes> TransformController for HtmlRewriteController<'_, H> {
     ) -> StartTagHandlingResult<Self> {
         match self.selector_matching_vm {
             Some(ref mut vm) => {
+                vm.close_implied_by_start_tag(&local_name, ns, |elem_desc| {
+                    self.handlers_dispatcher.stop_matching(elem_desc);
+                });
                 let mut match_handler = |m| self.handlers_dispatcher.start_matching(&m);
 
                 match vm.exec_for_start_tag(local_name, ns, &mut match_handler) {

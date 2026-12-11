@@ -23,6 +23,7 @@ pub use self::error::SelectorError;
 pub(crate) use self::match_info::{DenseHashSet, MatchId, MatchInfo};
 pub use self::parser::Selector;
 pub(crate) use self::program::{ExecutionBranch, Program, TryExecResult};
+use self::stack::tag_class;
 pub(crate) use self::stack::{ChildCounter, ElementData, Stack, StackItem};
 
 pub(crate) type AuxStartTagInfoRequest<E> = Box<
@@ -67,6 +68,7 @@ pub(crate) struct SelectorState<'i> {
 
 struct ExecutionCtx<'i, E: ElementData> {
     stack_item: StackItem<'i, E>,
+    class: u32,
     with_content: bool,
     ns: Namespace,
     enable_esi_tags: bool,
@@ -76,6 +78,7 @@ impl<'i, E: ElementData> ExecutionCtx<'i, E> {
     #[inline]
     pub fn new(local_name: LocalName<'i>, ns: Namespace, enable_esi_tags: bool) -> Self {
         ExecutionCtx {
+            class: tag_class(&local_name),
             stack_item: StackItem::new(local_name),
             with_content: true,
             ns,
@@ -117,6 +120,7 @@ impl<'i, E: ElementData> ExecutionCtx<'i, E> {
     pub fn into_owned(self) -> ExecutionCtx<'static, E> {
         ExecutionCtx {
             stack_item: self.stack_item.into_owned(),
+            class: self.class,
             with_content: self.with_content,
             ns: self.ns,
             enable_esi_tags: self.enable_esi_tags,
@@ -165,11 +169,21 @@ where
     ) -> Result<(), VmError<E>> {
         use StackDirective::*;
 
-        self.stack.add_child(&local_name);
-
         let mut ctx = ExecutionCtx::new(local_name, ns, self.enable_esi_tags);
 
-        match Stack::get_stack_directive(&ctx.stack_item, ctx.ns, ctx.enable_esi_tags) {
+        let ignored = self.stack.is_ignored_in_body(ctx.class, ns);
+
+        if !ignored {
+            self.stack.add_child(&ctx.stack_item.local_name);
+        }
+
+        let directive = if ignored {
+            PopImmediately
+        } else {
+            Stack::get_stack_directive(&ctx.stack_item, ctx.ns, ctx.enable_esi_tags)
+        };
+
+        match directive {
             PopImmediately => {
                 ctx.with_content = false;
                 self.exec_without_attrs(ctx, match_handler)
@@ -182,6 +196,17 @@ where
             }
             Push => self.exec_without_attrs(ctx, match_handler),
         }
+    }
+
+    #[inline]
+    pub fn close_implied_by_start_tag(
+        &mut self,
+        local_name: &LocalName<'_>,
+        ns: Namespace,
+        mut popped_element_data_handler: impl FnMut(E),
+    ) {
+        self.stack
+            .close_implied_by_start_tag(local_name, ns, &mut popped_element_data_handler);
     }
 
     #[inline]
@@ -222,7 +247,7 @@ where
         ctx.handle_matched_ids(match_handler);
 
         if ctx.with_content {
-            self.stack.push_item(ctx.stack_item)?;
+            self.stack.push_item_with_class(ctx.stack_item, ctx.class)?;
         }
 
         Ok(())
@@ -245,7 +270,7 @@ where
             ctx.handle_matched_ids(match_handler);
 
             if ctx.with_content {
-                this.stack.push_item(ctx.stack_item)?;
+                this.stack.push_item_with_class(ctx.stack_item, ctx.class)?;
             }
 
             Ok(())
@@ -314,7 +339,7 @@ where
 
         if ctx.with_content {
             self.stack
-                .push_item(ctx.stack_item.into_owned())
+                .push_item_with_class(ctx.stack_item.into_owned(), ctx.class)
                 .map_err(VmError::MemoryLimitExceeded)
         } else {
             Ok(())
