@@ -174,14 +174,13 @@ impl TreeBuilderSimulator {
         if self.current_ns == Namespace::Html {
             self.check_integration_point_exit(tag_name, name)
         } else if self.should_leave_ns(tag_name) {
-            match tag_is_one_of!(tag_name, [P, Br]) {
-                true => {
-                    let feedback = self.leave_foreign_content();
-                    let _ = self.check_integration_point_exit(tag_name, name);
+            if tag_is_one_of!(tag_name, [P, Br]) {
+                let feedback = self.leave_foreign_content();
+                let _ = self.check_integration_point_exit(tag_name, name);
 
-                    feedback
-                }
-                false => self.leave_ns(),
+                feedback
+            } else {
+                self.leave_ns()
             }
         } else {
             TreeBuilderFeedback::None
@@ -288,9 +287,10 @@ impl TreeBuilderSimulator {
     }
 
     fn enter_integration_point(&mut self, tag_name: LocalNameHash) -> TreeBuilderFeedback {
-        let name = match tag_name.is_empty() {
-            true => b"annotation-xml".as_slice(),
-            false => b"".as_slice(),
+        let name = if tag_name.is_empty() {
+            b"annotation-xml".as_slice()
+        } else {
+            b"".as_slice()
         };
 
         if let Err(error) = self
