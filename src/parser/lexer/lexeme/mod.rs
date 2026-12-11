@@ -34,8 +34,8 @@ impl<'i, T> Lexeme<'i, T> {
     }
 
     #[inline]
-    pub const fn input(&self) -> &Bytes<'i> {
-        &self.input
+    pub const fn input(&self) -> Bytes<'i> {
+        self.input
     }
 
     #[inline]

@@ -1381,7 +1381,7 @@ mod compiler {
         test_with_token(html, encoding, |t| match t {
             Token::StartTag(t) => {
                 let (input, attrs) = t.raw_attributes();
-                let attr_matcher = AttributeMatcher::new(*input, attrs, Namespace::Html);
+                let attr_matcher = AttributeMatcher::new(input, attrs, Namespace::Html);
                 let local_name =
                     LocalName::from_str_without_replacements(t.name(), encoding).unwrap();
 

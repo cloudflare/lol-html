@@ -268,7 +268,7 @@ impl<'input_token> StartTag<'input_token> {
     pub(crate) const fn raw_attributes(
         &self,
     ) -> (
-        &'input_token Bytes<'input_token>,
+        Bytes<'input_token>,
         &'input_token crate::parser::AttributeBuffer,
     ) {
         self.attributes.raw_attributes()

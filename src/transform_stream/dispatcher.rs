@@ -14,7 +14,7 @@ use crate::rewriter::RewritingError;
 use encoding_rs::Encoding;
 
 pub(crate) struct AuxStartTagInfo<'i> {
-    pub input: &'i Bytes<'i>,
+    pub input: Bytes<'i>,
     pub attr_buffer: &'i AttributeBuffer,
     pub self_closing: bool,
 }
@@ -339,7 +339,7 @@ where
                     ref attributes,
                     self_closing,
                 } => {
-                    let name = LocalName::new(*input, name, name_hash);
+                    let name = LocalName::new(input, name, name_hash);
 
                     match self
                         .delegate
@@ -355,7 +355,7 @@ where
                 }
 
                 TagTokenOutline::EndTag { name, name_hash } => {
-                    let name = LocalName::new(*input, name, name_hash);
+                    let name = LocalName::new(input, name, name_hash);
                     Ok(self.delegate.transform_controller.handle_end_tag(name))
                 }
             },
