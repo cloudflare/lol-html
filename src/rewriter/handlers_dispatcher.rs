@@ -242,7 +242,7 @@ impl<'h, H: HandlerTypes> ContentHandlersDispatcher<'h, H> {
     }
 
     #[inline]
-    pub fn stop_matching(&mut self, elem_desc: ElementDescriptor) {
+    pub fn stop_matching(&mut self, elem_desc: ElementDescriptor, owns_end_tag: bool) {
         for match_id in elem_desc.matched_content_handlers.iter() {
             let Some(locator) = self.locators.get(match_id as usize) else {
                 debug_assert!(false);
@@ -258,7 +258,9 @@ impl<'h, H: HandlerTypes> ContentHandlersDispatcher<'h, H> {
             }
         }
 
-        if let Some(idx) = elem_desc.end_tag_handler_idx {
+        // An implicitly closed element has no end tag of its own: its handler stays inactive and
+        // is dropped with the owner's, instead of running on the ancestor's end tag.
+        if let Some(idx) = elem_desc.end_tag_handler_idx.filter(|_| owns_end_tag) {
             self.end_tag_handlers.inc_user_count(idx);
         }
 

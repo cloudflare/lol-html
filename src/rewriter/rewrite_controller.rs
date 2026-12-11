@@ -159,8 +159,13 @@ impl<H: HandlerTypes> TransformController for HtmlRewriteController<'_, H> {
 
     fn handle_end_tag(&mut self, local_name: LocalName<'_>) -> TokenCaptureFlags {
         if let Some(ref mut vm) = self.selector_matching_vm {
+            // The first popped element is the one this end tag closes; the rest were closed
+            // implicitly and must not see (or rewrite) the ancestor's end tag.
+            let mut owns_end_tag = true;
             vm.exec_for_end_tag(local_name, |elem_desc| {
-                self.handlers_dispatcher.stop_matching(elem_desc);
+                self.handlers_dispatcher
+                    .stop_matching(elem_desc, owns_end_tag);
+                owns_end_tag = false;
             });
         }
 
