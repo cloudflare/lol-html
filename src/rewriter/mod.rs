@@ -76,7 +76,25 @@ impl AsciiCompatibleEncoding {
             };
         };
 
-        Self::new(Encoding::for_label_no_replacement(label)?)
+        Self::from_meta_label(label)
+    }
+
+    /// Gets the encoding for a `<meta>` charset label, with the adjustments browsers make when
+    /// [changing the encoding while parsing][spec]: UTF-16 becomes UTF-8 (the document is
+    /// evidently not UTF-16 if the `<meta>` tag could be read), and `x-user-defined` becomes
+    /// windows-1252.
+    ///
+    /// [spec]: https://html.spec.whatwg.org/multipage/parsing.html#changing-the-encoding-while-parsing
+    fn from_meta_label(label: &[u8]) -> Option<Self> {
+        let encoding = match Encoding::for_label_no_replacement(label)? {
+            enc if enc == encoding_rs::UTF_16LE || enc == encoding_rs::UTF_16BE => {
+                encoding_rs::UTF_8
+            }
+            enc if enc == encoding_rs::X_USER_DEFINED => encoding_rs::WINDOWS_1252,
+            enc => enc,
+        };
+
+        Self::new(encoding)
     }
 
     /// Returns the most commonly used UTF-8 encoding.
@@ -290,9 +308,9 @@ fn handler_adjust_charset_on_meta_tag<'h, H: HandlerTypes>(
             return Ok(());
         }
 
-        let charset = el.get_attribute("charset").and_then(|cs| {
-            AsciiCompatibleEncoding::new(Encoding::for_label_no_replacement(cs.as_bytes())?)
-        });
+        let charset = el
+            .get_attribute("charset")
+            .and_then(|cs| AsciiCompatibleEncoding::from_meta_label(cs.as_bytes()));
 
         let charset = charset.or_else(|| {
             el.get_attribute("http-equiv")
@@ -1013,7 +1031,6 @@ mod tests {
             "text/html; charset='windows-1251",
             "text/html; charset=bogus",
             "text/html; charset=windows-1251, text/html",
-            "text/html; charset=utf-16le",
         ] {
             assert_eq!(charset(content), None, "{content:?}");
         }
@@ -1049,6 +1066,66 @@ mod tests {
         );
 
         assert_eq!(rewritten, expected);
+    }
+
+    #[test]
+    fn test_meta_charset_utf16_and_x_user_defined() {
+        use encoding_rs::{UTF_8, WINDOWS_1251};
+
+        let switches = |html: &[u8], initial: &'static Encoding| {
+            struct Sink(Vec<&'static Encoding>);
+
+            impl OutputSink for &mut Sink {
+                fn handle_chunk(&mut self, _: &[u8]) {}
+
+                fn set_encoding(&mut self, enc: AsciiCompatibleEncoding) {
+                    self.0.push(enc.get());
+                }
+            }
+
+            let mut sink = Sink(vec![]);
+            let mut rewriter = HtmlRewriter::new(
+                Settings::new()
+                    .with_encoding(initial.try_into().unwrap())
+                    .with_adjust_charset_on_meta_tag(true),
+                &mut sink,
+            );
+            rewriter.write(html).unwrap();
+            rewriter.end().unwrap();
+            sink.0
+        };
+
+        // A readable `<meta charset="utf-16">` means the document is actually UTF-8
+        // (or similar), and browsers switch to UTF-8 and ignore any later `<meta>`.
+        for html in [
+            br#"<meta charset="utf-16"><meta charset="windows-1251">"#.as_slice(),
+            br#"<meta charset="UTF-16BE"><meta charset="windows-1251">"#,
+            br#"<meta http-equiv="content-type" content="text/html; charset=utf-16le"><meta charset="windows-1251">"#,
+        ] {
+            assert_eq!(
+                switches(html, WINDOWS_1252),
+                [WINDOWS_1252, UTF_8],
+                "{}",
+                String::from_utf8_lossy(html)
+            );
+            assert_eq!(
+                switches(html, UTF_8),
+                [UTF_8],
+                "{}",
+                String::from_utf8_lossy(html)
+            );
+        }
+
+        assert_eq!(
+            switches(br#"<meta charset="x-user-defined">"#, UTF_8),
+            [UTF_8, WINDOWS_1252]
+        );
+
+        // unchanged
+        assert_eq!(
+            switches(br#"<meta charset="windows-1251">"#, UTF_8),
+            [UTF_8, WINDOWS_1251]
+        );
     }
 
     mod fatal_errors {

@@ -7,6 +7,9 @@
   `charset='windows-1251'` or `charset=windows-1251 `. Browsers accept these, so the rewriter
   kept decoding the document with the wrong encoding and replaced its text with U+FFFD. The
   charset is now extracted with the HTML spec algorithm, and the `mime` dependency is removed.
+- Fixed `with_adjust_charset_on_meta_tag(true)` handling of `<meta charset="utf-16">` and
+  `x-user-defined`: like browsers, the rewriter now switches to UTF-8 and windows-1252
+  respectively, instead of ignoring the former and decoding the latter as x-user-defined.
 - Fixed self-closing `<svg/>` and `<math/>` leaving subsequent HTML content in a foreign
   parsing context, exposing markup inside HTML script/style text to handlers and hiding real
   elements from filters.
