@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Fixed `with_adjust_charset_on_meta_tag(true)` ignoring `<meta http-equiv="content-type">` tags
+  whose `content` is not a strictly valid MIME type, e.g. `text/html ; charset=windows-1251`,
+  `charset='windows-1251'` or `charset=windows-1251 `. Browsers accept these, so the rewriter
+  kept decoding the document with the wrong encoding and replaced its text with U+FFFD. The
+  charset is now extracted with the HTML spec algorithm, and the `mime` dependency is removed.
 - Fixed self-closing `<svg/>` and `<math/>` leaving subsequent HTML content in a foreign
   parsing context, exposing markup inside HTML script/style text to handlers and hiding real
   elements from filters.
