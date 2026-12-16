@@ -12,7 +12,6 @@ use crate::parser::ParsingAmbiguityError;
 use crate::rewritable_units::{Element, IncompleteUtf8Resync};
 use crate::transform_stream::*;
 use encoding_rs::Encoding;
-use mime::Mime;
 use std::borrow::Cow;
 use std::error::Error as StdError;
 use std::fmt::{self, Debug};
@@ -32,9 +31,70 @@ impl AsciiCompatibleEncoding {
         encoding.is_ascii_compatible().then_some(Self(encoding))
     }
 
-    fn from_mimetype(mime: &Mime) -> Option<Self> {
-        let cs = mime.get_param("charset")?;
-        Self::new(Encoding::for_label_no_replacement(cs.as_str().as_bytes())?)
+    /// Implements the [algorithm for extracting a character encoding from a meta element][spec],
+    /// which browsers apply to the `content` attribute of `<meta http-equiv="content-type">`.
+    ///
+    /// This is intentionally more lenient than MIME type parsing: browsers accept values like
+    /// `text/html ; charset=x`, `charset='x'` or `charset = x`.
+    ///
+    /// [spec]: https://html.spec.whatwg.org/multipage/urls-and-fetching.html#algorithm-for-extracting-a-character-encoding-from-a-meta-element
+    fn from_meta_content(content: &str) -> Option<Self> {
+        let content = content.as_bytes();
+        let skip_whitespace = |mut position: usize| {
+            while content.get(position).is_some_and(u8::is_ascii_whitespace) {
+                position += 1;
+            }
+            position
+        };
+
+        let mut position = 0;
+        let label = loop {
+            let charset_start = position
+                + content
+                    .get(position..)?
+                    .windows(b"charset".len())
+                    .position(|w| w.eq_ignore_ascii_case(b"charset"))?;
+
+            position = skip_whitespace(charset_start + b"charset".len());
+            if content.get(position) != Some(&b'=') {
+                continue;
+            }
+
+            let value = content.get(skip_whitespace(position + 1)..)?;
+            break match *value.first()? {
+                quote @ (b'"' | b'\'') => {
+                    let value = value.get(1..)?;
+                    value.get(..value.iter().position(|&b| b == quote)?)?
+                }
+                _ => {
+                    let end = value
+                        .iter()
+                        .position(|&b| b == b';' || b.is_ascii_whitespace())
+                        .unwrap_or(value.len());
+                    value.get(..end)?
+                }
+            };
+        };
+
+        Self::from_meta_label(label)
+    }
+
+    /// Gets the encoding for a `<meta>` charset label, with the adjustments browsers make when
+    /// [changing the encoding while parsing][spec]: UTF-16 becomes UTF-8 (the document is
+    /// evidently not UTF-16 if the `<meta>` tag could be read), and `x-user-defined` becomes
+    /// windows-1252.
+    ///
+    /// [spec]: https://html.spec.whatwg.org/multipage/parsing.html#changing-the-encoding-while-parsing
+    fn from_meta_label(label: &[u8]) -> Option<Self> {
+        let encoding = match Encoding::for_label_no_replacement(label)? {
+            enc if enc == encoding_rs::UTF_16LE || enc == encoding_rs::UTF_16BE => {
+                encoding_rs::UTF_8
+            }
+            enc if enc == encoding_rs::X_USER_DEFINED => encoding_rs::WINDOWS_1252,
+            enc => enc,
+        };
+
+        Self::new(encoding)
     }
 
     /// Returns the most commonly used UTF-8 encoding.
@@ -248,17 +308,15 @@ fn handler_adjust_charset_on_meta_tag<'h, H: HandlerTypes>(
             return Ok(());
         }
 
-        let charset = el.get_attribute("charset").and_then(|cs| {
-            AsciiCompatibleEncoding::new(Encoding::for_label_no_replacement(cs.as_bytes())?)
-        });
+        let charset = el
+            .get_attribute("charset")
+            .and_then(|cs| AsciiCompatibleEncoding::from_meta_label(cs.as_bytes()));
 
         let charset = charset.or_else(|| {
             el.get_attribute("http-equiv")
                 .filter(|http_equiv| http_equiv.eq_ignore_ascii_case("Content-Type"))
                 .and_then(|_| {
-                    AsciiCompatibleEncoding::from_mimetype(
-                        &el.get_attribute("content")?.parse::<Mime>().ok()?,
-                    )
+                    AsciiCompatibleEncoding::from_meta_content(&el.get_attribute("content")?)
                 })
         });
 
@@ -922,6 +980,152 @@ mod tests {
         // If it adapts the charset according to the meta tag everything will be correctly
         // encoded in windows-1251:
         assert_eq!(transformed_charset_adjustment, expected);
+    }
+
+    #[test]
+    fn test_charset_from_meta_content() {
+        use encoding_rs::{KOI8_R, WINDOWS_1251};
+
+        let charset = |content: &str| {
+            AsciiCompatibleEncoding::from_meta_content(content).map(AsciiCompatibleEncoding::get)
+        };
+
+        for content in [
+            "text/html; charset=windows-1251",
+            "text/html;charset=windows-1251;",
+            "text/html; CHARSET=windows-1251",
+            "text/html; foo=bar; charset=windows-1251",
+            "text/html; charset=\"windows-1251\"",
+            // Accepted by browsers, but not valid MIME type syntax
+            "text/html ; charset=windows-1251",
+            " text/html; charset=windows-1251",
+            "text/html;; charset=windows-1251",
+            "text/html;\tcharset=windows-1251",
+            "text/html; charset = windows-1251",
+            "text/html; charset='windows-1251'",
+            "text/html; charset=windows-1251 ",
+            "text/html; charset=windows-1251 ;",
+            "text/html; charset=windows-1251; foo",
+            "text/html charset=windows-1251",
+            "text; charset=windows-1251",
+            "charset=windows-1251",
+            "text/html; charset=windows-1251; charset=koi8-r",
+            "text/html; charset; charset=windows-1251",
+        ] {
+            assert_eq!(charset(content), Some(WINDOWS_1251), "{content:?}");
+        }
+
+        // The first "charset" followed by "=" wins, even inside another word
+        assert_eq!(
+            charset("text/html; xcharset=koi8-r; charset=windows-1251"),
+            Some(KOI8_R)
+        );
+
+        for content in [
+            "",
+            "text/html",
+            "text/html; charset",
+            "text/html; charset=",
+            "text/html; charset=  ",
+            "text/html; charset=\"windows-1251",
+            "text/html; charset='windows-1251",
+            "text/html; charset=bogus",
+            "text/html; charset=windows-1251, text/html",
+        ] {
+            assert_eq!(charset(content), None, "{content:?}");
+        }
+    }
+
+    #[test]
+    fn test_rewrite_adjust_charset_on_meta_tag_lenient_content_type() {
+        use crate::html_content::TextChunk;
+
+        let html: Vec<u8> = [
+            br#"<meta http-equiv="Content-Type" content="text/html ; charset='windows-1251'">"#
+                .as_slice(),
+            br"<p>",
+            &[0xd5, 0xec, 0xb3, 0xcb, 0xdc], // windows-1251 for "ХміЛЬ"
+            br"</p>",
+        ]
+        .concat();
+
+        let expected: Vec<u8> = html
+            .iter()
+            .map(|&c| if c == 0xcb { 0xc6 } else { c }) // "Л" -> "Ж"
+            .collect();
+
+        let rewritten = rewrite_html_bytes(
+            &html,
+            Settings::new()
+                .with_adjust_charset_on_meta_tag(true)
+                .append_document_content_handler(doc_text!(|text: &mut TextChunk<'_>| {
+                    let new_text = text.as_str().replace('Л', "Ж");
+                    text.replace(&new_text, ContentType::Text);
+                    Ok(())
+                })),
+        );
+
+        assert_eq!(rewritten, expected);
+    }
+
+    #[test]
+    fn test_meta_charset_utf16_and_x_user_defined() {
+        use encoding_rs::{UTF_8, WINDOWS_1251};
+
+        let switches = |html: &[u8], initial: &'static Encoding| {
+            struct Sink(Vec<&'static Encoding>);
+
+            impl OutputSink for &mut Sink {
+                fn handle_chunk(&mut self, _: &[u8]) {}
+
+                fn set_encoding(&mut self, enc: AsciiCompatibleEncoding) {
+                    self.0.push(enc.get());
+                }
+            }
+
+            let mut sink = Sink(vec![]);
+            let mut rewriter = HtmlRewriter::new(
+                Settings::new()
+                    .with_encoding(initial.try_into().unwrap())
+                    .with_adjust_charset_on_meta_tag(true),
+                &mut sink,
+            );
+            rewriter.write(html).unwrap();
+            rewriter.end().unwrap();
+            sink.0
+        };
+
+        // A readable `<meta charset="utf-16">` means the document is actually UTF-8
+        // (or similar), and browsers switch to UTF-8 and ignore any later `<meta>`.
+        for html in [
+            br#"<meta charset="utf-16"><meta charset="windows-1251">"#.as_slice(),
+            br#"<meta charset="UTF-16BE"><meta charset="windows-1251">"#,
+            br#"<meta http-equiv="content-type" content="text/html; charset=utf-16le"><meta charset="windows-1251">"#,
+        ] {
+            assert_eq!(
+                switches(html, WINDOWS_1252),
+                [WINDOWS_1252, UTF_8],
+                "{}",
+                String::from_utf8_lossy(html)
+            );
+            assert_eq!(
+                switches(html, UTF_8),
+                [UTF_8],
+                "{}",
+                String::from_utf8_lossy(html)
+            );
+        }
+
+        assert_eq!(
+            switches(br#"<meta charset="x-user-defined">"#, UTF_8),
+            [UTF_8, WINDOWS_1252]
+        );
+
+        // unchanged
+        assert_eq!(
+            switches(br#"<meta charset="windows-1251">"#, UTF_8),
+            [UTF_8, WINDOWS_1251]
+        );
     }
 
     mod fatal_errors {

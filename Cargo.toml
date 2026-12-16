@@ -37,7 +37,6 @@ hashbrown = "0.17.1"
 # hashbrown uses foldhash without std, which has a performance penalty
 foldhash = { version = "0.2.0", features = ["std"] }
 memchr = "2.8.3"
-mime = "0.3.17"
 selectors = "0.41"
 thiserror = "2.0"
 precomputed-hash = "0.1.1"

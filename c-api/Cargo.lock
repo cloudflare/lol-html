@@ -157,7 +157,6 @@ dependencies = [
  "foldhash",
  "hashbrown",
  "memchr",
- "mime",
  "precomputed-hash",
  "selectors",
  "thiserror",
@@ -178,12 +177,6 @@ name = "memchr"
 version = "2.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
-
-[[package]]
-name = "mime"
-version = "0.3.17"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6877bb514081ee2a7ff5ef9de3281f14a4dd4bceac4c09388074a6b5df8a139a"
 
 [[package]]
 name = "multiversion_no_op"
