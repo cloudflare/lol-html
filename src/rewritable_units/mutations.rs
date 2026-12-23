@@ -87,14 +87,23 @@ impl Mutations {
 
 /// Part of [`DynamicString`]
 pub(crate) enum StringChunk {
+    /// A short string, held in place. Most inserted content is a few bytes,
+    /// and a `Box<str>` for it is an allocation per insert.
+    Inline(InlineStr, ContentType),
     Buffer(Box<str>, ContentType),
     // The mutex is never actually locked, but makes the struct `Sync` without unsafe.
     Stream(Mutex<Box<dyn StreamingHandler + Send + 'static>>),
 }
 
 impl StringChunk {
-    pub(crate) fn from_str(content: impl Into<Box<str>>, content_type: ContentType) -> Self {
-        Self::Buffer(content.into(), content_type)
+    pub(crate) fn from_str(
+        content: impl Into<Box<str>> + AsRef<str>,
+        content_type: ContentType,
+    ) -> Self {
+        match InlineStr::new(content.as_ref()) {
+            Some(inline) => Self::Inline(inline, content_type),
+            None => Self::Buffer(content.into(), content_type),
+        }
     }
 
     #[inline]
@@ -103,36 +112,86 @@ impl StringChunk {
     }
 }
 
+/// Bytes an [`InlineStr`] holds.
+const INLINE_STR_MAX: usize = 22;
+
+/// A string of at most [`INLINE_STR_MAX`] bytes, stored without the heap.
+pub(crate) struct InlineStr {
+    len: u8,
+    bytes: [u8; INLINE_STR_MAX],
+}
+
+impl InlineStr {
+    #[inline]
+    fn new(content: &str) -> Option<Self> {
+        let len = content.len();
+        if len > INLINE_STR_MAX {
+            return None;
+        }
+        let mut bytes = [0; INLINE_STR_MAX];
+        bytes[..len].copy_from_slice(content.as_bytes());
+        Some(Self {
+            len: len as u8,
+            bytes,
+        })
+    }
+
+    #[inline]
+    fn as_str(&self) -> &str {
+        // The bytes are a whole `&str` copied in `new`.
+        std::str::from_utf8(&self.bytes[..usize::from(self.len)]).unwrap_or_default()
+    }
+}
+
 /// String built from fragments or dynamic callbacks
+///
+/// The first fragment is held in place and only further ones go to the
+/// heap: most strings are one fragment, and a `Vec` for it is an allocation.
 #[derive(Default)]
 pub(crate) struct DynamicString {
-    chunks: Vec<StringChunk>,
+    /// The first chunk. `None` only when there is no chunk at all.
+    first: Option<StringChunk>,
+    /// The chunks after the first, in order.
+    rest: Vec<StringChunk>,
 }
 
 impl DynamicString {
     #[inline]
     pub const fn new() -> Self {
-        Self { chunks: vec![] }
+        Self {
+            first: None,
+            rest: vec![],
+        }
     }
 
     #[inline]
     pub fn clear(&mut self) {
-        self.chunks.clear();
+        self.first = None;
+        self.rest.clear();
     }
 
     #[inline]
     pub fn push_front(&mut self, chunk: StringChunk) {
-        self.chunks.insert(0, chunk);
+        if let Some(second) = self.first.replace(chunk) {
+            self.rest.insert(0, second);
+        }
     }
 
     #[inline]
     pub fn push_back(&mut self, chunk: StringChunk) {
-        self.chunks.push(chunk);
+        if self.first.is_none() {
+            self.first = Some(chunk);
+        } else {
+            self.rest.push(chunk);
+        }
     }
 
     pub fn encode(self, sink: &mut StreamingHandlerSink<'_>) -> HandlerResult {
-        for chunk in self.chunks {
+        for chunk in self.first.into_iter().chain(self.rest) {
             match chunk {
+                StringChunk::Inline(content, content_type) => {
+                    sink.write_str(content.as_str(), content_type);
+                }
                 StringChunk::Buffer(content, content_type) => {
                     sink.write_str(&content, content_type);
                 }

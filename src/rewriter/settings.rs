@@ -63,6 +63,14 @@ pub trait HandlerTypes: Sized {
     /// Creates a handler by running multiple handlers in sequence.
     #[doc(hidden)]
     fn combine_handlers(handlers: Vec<Self::EndTagHandler<'_>>) -> Self::EndTagHandler<'_>;
+
+    /// Creates a handler that runs `first` and then `handlers` in sequence,
+    /// in one box. An empty `handlers` holds no memory.
+    #[doc(hidden)]
+    fn combine_handlers_after<'h>(
+        first: impl FnOnce(&mut EndTag<'_>) -> HandlerResult + Send + 'h,
+        handlers: Vec<Self::EndTagHandler<'h>>,
+    ) -> Self::EndTagHandler<'h>;
 }
 
 /// Handler type for non-[`Send`]able [`HtmlRewriter`](crate::HtmlRewriter)s.
@@ -91,6 +99,20 @@ impl HandlerTypes for LocalHandlerTypes {
 
     fn combine_handlers(handlers: Vec<Self::EndTagHandler<'_>>) -> Self::EndTagHandler<'_> {
         Box::new(move |end_tag: &mut EndTag<'_>| {
+            for handler in handlers {
+                handler(end_tag)?;
+            }
+
+            Ok(())
+        })
+    }
+
+    fn combine_handlers_after<'h>(
+        first: impl FnOnce(&mut EndTag<'_>) -> HandlerResult + Send + 'h,
+        handlers: Vec<Self::EndTagHandler<'h>>,
+    ) -> Self::EndTagHandler<'h> {
+        Box::new(move |end_tag: &mut EndTag<'_>| {
+            first(end_tag)?;
             for handler in handlers {
                 handler(end_tag)?;
             }
@@ -127,6 +149,20 @@ impl HandlerTypes for SendHandlerTypes {
 
     fn combine_handlers(handlers: Vec<Self::EndTagHandler<'_>>) -> Self::EndTagHandler<'_> {
         Box::new(move |end_tag: &mut EndTag<'_>| {
+            for handler in handlers {
+                handler(end_tag)?;
+            }
+
+            Ok(())
+        })
+    }
+
+    fn combine_handlers_after<'h>(
+        first: impl FnOnce(&mut EndTag<'_>) -> HandlerResult + Send + 'h,
+        handlers: Vec<Self::EndTagHandler<'h>>,
+    ) -> Self::EndTagHandler<'h> {
+        Box::new(move |end_tag: &mut EndTag<'_>| {
+            first(end_tag)?;
             for handler in handlers {
                 handler(end_tag)?;
             }
