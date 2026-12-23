@@ -697,15 +697,15 @@ impl<'rewriter, 'input_token, H: HandlerTypes> Element<'rewriter, 'input_token, 
     pub(crate) fn into_end_tag_handler(self) -> Option<H::EndTagHandler<'static>> {
         let end_tag_mutations = self.end_tag_mutations;
         let modified_end_tag_name = self.modified_end_tag_name;
-        let mut end_tag_handlers = self.end_tag_handlers;
+        let end_tag_handlers = self.end_tag_handlers;
 
         if end_tag_mutations.is_some()
             || modified_end_tag_name.is_some()
             || !end_tag_handlers.is_empty()
         {
-            end_tag_handlers.insert(
-                0,
-                H::new_end_tag_handler(|end_tag: &mut EndTag<'_>| {
+            // One box for the element's own step and the handlers after it.
+            Some(H::combine_handlers_after(
+                move |end_tag: &mut EndTag<'_>| {
                     if let Some(name) = modified_end_tag_name {
                         end_tag.set_name_raw(Cow::from(name.into_vec()).into());
                     }
@@ -715,10 +715,9 @@ impl<'rewriter, 'input_token, H: HandlerTypes> Element<'rewriter, 'input_token, 
                     }
 
                     Ok(())
-                }),
-            );
-
-            Some(H::combine_handlers(end_tag_handlers))
+                },
+                end_tag_handlers,
+            ))
         } else {
             None
         }
