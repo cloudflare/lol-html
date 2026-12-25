@@ -21,7 +21,7 @@
 //!
 //! There are numerous not so obvious ways to get into or get out of these
 //! insertion modes. So, for safety reasons we try to be pro-active here
-//! and just bailout in case if we see text parsing mode switching start tags
+//! and just bail out in case we see text parsing mode switching start tags
 //! between `<select>` start and end tag, or anywhere after the `<frameset>`
 //! start tag. These cases shouldn't trigger bailout for any *conforming*
 //! markup.
@@ -29,7 +29,7 @@
 //! However, there is a case where bailout could happen even with conforming
 //! markup: if we encounter text parsing mode switching start tag in `<template>`
 //! which is inside `<select>` element content. Unfortunately, rules required
-//! to track template parsing context are way to complicated in such a case
+//! to track template parsing context are way too complicated in such a case
 //! and will require an implementation of the significant part of the tree
 //! construction state. Though, current assumption is that markup that can
 //! trigger this bailout case should be seen quite rarely in the wild.

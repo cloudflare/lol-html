@@ -15,18 +15,18 @@ use std::fmt;
 //
 // The original idea of this tag hash-like thing belongs to Ingvar
 // Stepanyan and was implemented in lazyhtml. So, kudos to him for
-// comming up with this cool optimisation. This implementation differs
+// coming up with this cool optimisation. This implementation differs
 // from the original one as it adds ability to encode digits from 1
 // to 6 which allows us to encode numbered header tags.
 //
 // In this implementation we reserve numbers from 0 to 5 for digits
 // from 1 to 6 and numbers from 6 to 31 for ASCII alphas. Otherwise,
 // if we use numbers from 0 to 25 for ASCII alphas we'll have an
-// ambiguity for repetitative `a` characters: both `a`,
+// ambiguity for repetitive `a` characters: both `a`,
 // `aaa` and even `aaaaa` will give us 0 as a hash. It's still a case
 // for digits, but considering that tag name can't start with a digit
 // we are safe here, since we'll just get first character shifted left
-// by zeroes as repetitave 1 digits get added to the hash.
+// by zeroes as repetitive 1 digits get added to the hash.
 //
 // LocalNameHash is built incrementally as tags are parsed, so it needs
 // to be able to invalidate itself if parsing an unrepresentable name.
@@ -67,7 +67,7 @@ impl LocalNameHash {
                 // number from 1 to 26 (character case is controlled by one of
                 // upper bits which we eliminate with the mask). Then add
                 // 5, since numbers from 0 to 5 are reserved for digits.
-                // Aftwerards put result as 5 lower bits of the hash.
+                // Afterwards, put result as 5 lower bits of the hash.
                 b'a'..=b'z' | b'A'..=b'Z' => (h << 5) | ((u64::from(ch) & 0x1F) + 5),
 
                 // NOTE: apply 0x0F mask on ASCII digit to convert it to number
