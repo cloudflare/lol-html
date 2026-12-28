@@ -97,30 +97,36 @@ impl CounterList {
 }
 
 /// A more efficient counter that only requires one owned local name to track counters across multiple stack frames
-pub(crate) struct TypedChildCounterMap(HashMap<LocalName<'static>, CounterList>);
+pub(crate) struct TypedChildCounterMap {
+    names: HashMap<LocalName<'static>, CounterList>,
+    /// One `(index, name)` record per counter in `names`, in non-decreasing index order,
+    /// so that `pop_to` only visits the counters it has to drop.
+    by_index: Vec<(usize, LocalName<'static>)>,
+}
 
 impl TypedChildCounterMap {
     #[must_use]
     #[inline]
     pub(crate) fn new() -> Self {
-        Self(HashMap::new())
+        Self {
+            names: HashMap::new(),
+            by_index: Vec::new(),
+        }
     }
 
     fn hash_name(&self, name: &LocalName<'_>) -> u64 {
-        self.0.hasher().hash_one(name)
+        self.names.hasher().hash_one(name)
     }
 
     /// Adds a seen child to the map. The index is the level of the item
     pub fn add_child(&mut self, name: &LocalName<'_>, index: usize) {
         let hash = self.hash_name(name);
-        let entry = self.0.raw_entry_mut().from_hash(hash, |n| name == n);
+        let entry = self.names.raw_entry_mut().from_hash(hash, |n| name == n);
         match entry {
             RawEntryMut::Vacant(vacant) => {
-                vacant.insert_hashed_nocheck(
-                    hash,
-                    name.clone().into_owned(), // the hash won't change just because we've got ownership
-                    CounterList::new(index),
-                );
+                let name = name.clone().into_owned(); // the hash won't change just because we've got ownership
+                self.by_index.push((index, name.clone()));
+                vacant.insert_hashed_nocheck(hash, name, CounterList::new(index));
             }
             RawEntryMut::Occupied(mut occupied) => {
                 let CounterList { items, current } = occupied.get_mut();
@@ -130,24 +136,26 @@ impl TypedChildCounterMap {
                     let counter = ChildCounter::new_and_inc();
                     let old = std::mem::replace(current, CounterItem { counter, index });
                     items.push(old);
+                    self.by_index.push((index, name.clone().into_owned()));
                 }
             }
         }
     }
 
+    /// Drops all counters deeper than `index`.
     #[inline]
     pub fn pop_to(&mut self, index: usize) {
-        self.0.retain(|_, v| {
-            while v.current.index > index {
-                match v.items.pop() {
-                    Some(next) => {
-                        v.current = next;
+        while let Some((_, name)) = self.by_index.pop_if(|(i, _)| *i > index) {
+            if let RawEntryMut::Occupied(mut entry) = self.names.raw_entry_mut().from_key(&name) {
+                let list = entry.get_mut();
+                match list.items.pop() {
+                    Some(previous) => list.current = previous,
+                    None => {
+                        entry.remove();
                     }
-                    None => return false,
                 }
             }
-            true
-        });
+        }
     }
 
     #[inline]
@@ -155,7 +163,7 @@ impl TypedChildCounterMap {
     where
         'a: 'i,
     {
-        match self.0.get(name) {
+        match self.names.get(name) {
             Some(CounterList {
                 current:
                     CounterItem {
@@ -437,6 +445,29 @@ mod tests {
         assert!(stack.items().is_empty());
 
         stack.pop_up_to(local_name("a"), |_| unreachable!("stack is empty"));
+    }
+
+    #[test]
+    fn typed_child_counters_pop_to() {
+        let mut counters = TypedChildCounterMap::new();
+        let div = local_name("div");
+        let span = local_name("span");
+
+        counters.add_child(&div, 0);
+        counters.add_child(&div, 0);
+        counters.add_child(&span, 1);
+        counters.add_child(&div, 2);
+        assert_eq!(counters.get(&div, 2).unwrap().cumulative, 1);
+
+        // Nothing is deeper than the current level.
+        counters.pop_to(2);
+        assert_eq!(counters.get(&div, 2).unwrap().cumulative, 1);
+
+        // Dropping deeper counters restores the previous one for the same name.
+        counters.pop_to(0);
+        assert!(counters.get(&span, 1).is_none());
+        assert_eq!(counters.get(&div, 0).unwrap().cumulative, 2);
+        assert_eq!(counters.by_index.len(), 1);
     }
 
     #[test]
