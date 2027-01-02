@@ -201,10 +201,13 @@ where
     }
 }
 
+/// Matches if all the expressions match, and none of the `negated` predicates do.
 #[derive(PartialEq, Eq, Debug, Default)]
 pub(crate) struct Predicate {
     pub on_tag_name_exprs: Vec<Expr<OnTagNameExpr>>,
     pub on_attr_exprs: Vec<Expr<OnAttributesExpr>>,
+    /// Negations that can't be simplified to a negated expression, e.g. `:not(div.foo)`.
+    pub negated: Vec<Self>,
 }
 
 #[inline]
@@ -217,29 +220,60 @@ where
 
 impl Predicate {
     #[inline]
-    fn add_component(&mut self, component: &Component<SelectorImplDescriptor>, negation: bool) {
+    fn add_component(&mut self, component: &Component<SelectorImplDescriptor>) {
+        match component {
+            Component::Negation(selectors) => return self.add_none_of(selectors.slice()),
+            Component::Is(selectors) | Component::Where(selectors) => {
+                let mut none_match = Self::default();
+                none_match.add_none_of(selectors.slice());
+                return self.add_negated(none_match);
+            }
+            _ => {}
+        }
+
         match Condition::from(component) {
-            Condition::OnTagName(e) => add_expr_to_list(&mut self.on_tag_name_exprs, e, negation),
-            Condition::OnAttributes(e) => add_expr_to_list(&mut self.on_attr_exprs, e, negation),
+            Condition::OnTagName(e) => add_expr_to_list(&mut self.on_tag_name_exprs, e, false),
+            Condition::OnAttributes(e) => add_expr_to_list(&mut self.on_attr_exprs, e, false),
         }
     }
 
-    fn add_selector_components(
-        &mut self,
-        selector: &selectors::parser::Selector<SelectorImplDescriptor>,
-        negation: bool,
-    ) {
-        for component in selector.iter() {
-            match component {
-                Component::Negation(nested_selectors) => {
-                    for nested_selector in nested_selectors.slice() {
-                        self.add_selector_components(nested_selector, !negation);
-                    }
-                }
-                _ => {
-                    self.add_component(component, negation);
+    /// Requires that none of the compound `selectors` match.
+    fn add_none_of(&mut self, selectors: &[selectors::parser::Selector<SelectorImplDescriptor>]) {
+        for selector in selectors {
+            let mut predicate = Self::default();
+            for component in selector.iter() {
+                predicate.add_component(component);
+            }
+            self.add_negated(predicate);
+        }
+    }
+
+    /// Requires that the `predicate` as a whole doesn't match.
+    fn add_negated(&mut self, mut predicate: Self) {
+        match (
+            &mut *predicate.on_tag_name_exprs,
+            &mut *predicate.on_attr_exprs,
+            &*predicate.negated,
+        ) {
+            // A negation of a single expression
+            ([expr], [], []) => {
+                expr.negation = !expr.negation;
+                self.on_tag_name_exprs
+                    .append(&mut predicate.on_tag_name_exprs);
+            }
+            ([], [expr], []) => {
+                expr.negation = !expr.negation;
+                self.on_attr_exprs.append(&mut predicate.on_attr_exprs);
+            }
+            // A double negation
+            ([], [], [_]) => {
+                for mut inner in predicate.negated {
+                    self.on_tag_name_exprs.append(&mut inner.on_tag_name_exprs);
+                    self.on_attr_exprs.append(&mut inner.on_attr_exprs);
+                    self.negated.append(&mut inner.negated);
                 }
             }
+            _ => self.negated.push(predicate),
         }
     }
 }
@@ -320,12 +354,7 @@ impl Ast {
                     Component::Combinator(Combinator::Descendant) => {
                         host_and_switch_branch_vec!(descendants);
                     }
-                    Component::Negation(ss) => {
-                        for s in ss.slice() {
-                            predicate.add_selector_components(s, true);
-                        }
-                    }
-                    _ => predicate.add_component(component, false),
+                    _ => predicate.add_component(component),
                 }
             }
 
@@ -602,6 +631,7 @@ mod tests {
                                 negation: false,
                             },
                         ],
+                        ..Default::default()
                     },
                     children: vec![],
                     descendants: vec![],
@@ -865,6 +895,9 @@ mod tests {
         assert_err("[*|Foo=bar]", SelectorError::NamespacedSelector);
         assert_err(".foo()", SelectorError::InvalidClassName);
         assert_err(":not()", SelectorError::EmptySelector);
+        assert_err(":is()", SelectorError::EmptySelector);
+        assert_err(":where(foo,)", SelectorError::EmptySelector);
+        assert_err(":is(foo, svg|img)", SelectorError::NamespacedSelector);
         assert_err("div + span", SelectorError::UnsupportedCombinator('+'));
         assert_err("div ~ span", SelectorError::UnsupportedCombinator('~'));
         assert_err(":nth-child(n of a)", SelectorError::UnexpectedToken);
@@ -899,7 +932,6 @@ mod tests {
             ":indeterminate",
             ":in-range",
             ":invalid",
-            ":is(header)",
             ":lang(en)",
             ":last-child",
             ":last-of-type",
@@ -927,10 +959,14 @@ mod tests {
             ":user-invalid",
             ":valid",
             ":visited",
-            ":where(p)",
             ":not(foo bar)",
             ":not(foo > bar)",
             ":not(* > .x)",
+            ":is(foo bar)",
+            ":is(foo, foo > bar)",
+            ":where(foo bar)",
+            ":is(foo, :hover)",
+            ":not(:is(foo bar))",
         ] {
             assert_err(s, SelectorError::UnsupportedPseudoClassOrElement);
         }
@@ -1017,6 +1053,60 @@ mod tests {
                             simple_expr: OnAttributesExpr::Class("foo".into()),
                             negation: false, // simplified double negation
                         }],
+                        ..Default::default()
+                    },
+                    children: vec![],
+                    descendants: vec![],
+                    match_ids: DenseHashSet::from([0]),
+                }],
+                cumulative_node_count: 1,
+            },
+        );
+    }
+
+    #[test]
+    fn is_and_where_selectors() {
+        for selector in ["div:is(.foo)", "div:where(.foo)", ":is(div.foo)"] {
+            assert_ast(
+                &[selector],
+                Ast {
+                    root: vec![AstNode {
+                        predicate: Predicate {
+                            on_tag_name_exprs: vec![Expr {
+                                simple_expr: OnTagNameExpr::LocalName("div".into()),
+                                negation: false,
+                            }],
+                            on_attr_exprs: vec![Expr {
+                                simple_expr: OnAttributesExpr::Class("foo".into()),
+                                negation: false,
+                            }],
+                            ..Default::default()
+                        },
+                        children: vec![],
+                        descendants: vec![],
+                        match_ids: DenseHashSet::from([0]),
+                    }],
+                    cumulative_node_count: 1,
+                },
+            );
+        }
+
+        // `a` or `b` is the same as not (not `a` and not `b`)
+        assert_ast(
+            &[":is(a, b)"],
+            Ast {
+                root: vec![AstNode {
+                    predicate: Predicate {
+                        negated: vec![Predicate {
+                            on_tag_name_exprs: ["a", "b"]
+                                .map(|name| Expr {
+                                    simple_expr: OnTagNameExpr::LocalName(name.into()),
+                                    negation: true,
+                                })
+                                .into(),
+                            ..Default::default()
+                        }],
+                        ..Default::default()
                     },
                     children: vec![],
                     descendants: vec![],

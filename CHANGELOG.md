@@ -16,6 +16,10 @@
   See [GHSA-6hc8-66v8-xhf6](https://github.com/cloudflare/lol-html/security/advisories/GHSA-6hc8-66v8-xhf6).
   Explicit HTML ancestor closures also discard descendant lifetime records, so a subsequent
   integration-point close restores the foreign parsing context instead of leaving stale HTML state.
+- Fixed `:not()` with compound selectors: `:not(div.foo)` didn't match `<div>` or `<p class="foo">`,
+  because `div` and `.foo` were negated separately. Lists in a nested `:not()`, such as
+  `:not(:not(.a, .b))`, only matched elements that matched the whole list.
+- Added support for `:is()` and `:where()` with compound selectors.
 
 ## v3.0.3
 

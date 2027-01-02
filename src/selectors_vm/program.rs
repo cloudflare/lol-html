@@ -62,9 +62,14 @@ impl Instruction {
     pub fn complete_exec_with_attrs<'i>(
         &'i self,
         state: &SelectorState<'_>,
+        local_name: &LocalName<'_>,
         attr_matcher: &AttributeMatcher<'_>,
     ) -> Option<&'i ExecutionBranch> {
-        if self.attribute_exprs.iter().all(|e| e(state, attr_matcher)) {
+        if self
+            .attribute_exprs
+            .iter()
+            .all(|e| e(state, local_name, attr_matcher))
+        {
             Some(&self.associated_branch)
         } else {
             None
@@ -78,7 +83,10 @@ impl Instruction {
         attr_matcher: &AttributeMatcher<'_>,
     ) -> Option<&'i ExecutionBranch> {
         let is_match = self.local_name_exprs.iter().all(|e| e(state, local_name))
-            && self.attribute_exprs.iter().all(|e| e(state, attr_matcher));
+            && self
+                .attribute_exprs
+                .iter()
+                .all(|e| e(state, local_name, attr_matcher));
 
         if is_match {
             Some(&self.associated_branch)

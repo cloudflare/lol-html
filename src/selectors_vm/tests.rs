@@ -1428,7 +1428,8 @@ mod compiler {
                     "Instruction should not execute without attributes"
                 );
 
-                let multi_step_res = instr.complete_exec_with_attrs(state, &attr_matcher);
+                let multi_step_res =
+                    instr.complete_exec_with_attrs(state, &local_name, &attr_matcher);
                 let res = instr.exec(state, &local_name, &attr_matcher);
 
                 assert_eq!(multi_step_res, res);
@@ -1487,7 +1488,7 @@ mod compiler {
                 TryExecResult::Branch(b) => Some(b),
                 TryExecResult::Fail => None,
                 TryExecResult::AttributesRequired => {
-                    $instr.complete_exec_with_attrs(&*$state, &$attr_matcher)
+                    $instr.complete_exec_with_attrs(&*$state, &$local_name, &$attr_matcher)
                 }
             };
 
@@ -1959,6 +1960,145 @@ mod compiler {
                     ("<span lang='en-GB'", false),
                 ],
             );
+        }
+    }
+
+    #[test]
+    fn negated_compound_selectors() {
+        for encoding in &ASCII_COMPATIBLE_ENCODINGS {
+            for (selector, test_cases) in [
+                (
+                    ":not(div.c1)",
+                    &[
+                        ("<div>", true),
+                        ("<div class='c1'>", false),
+                        ("<div class='c2'>", true),
+                        ("<span>", true),
+                        ("<span class='c1'>", true),
+                    ][..],
+                ),
+                (
+                    "div:not(.c1.c2)",
+                    &[
+                        ("<div>", true),
+                        ("<div class='c1'>", true),
+                        ("<div class='c2'>", true),
+                        ("<div class='c1 c2'>", false),
+                        ("<span class='c1'>", false),
+                    ],
+                ),
+                (
+                    ":not(div.c1, #foo)",
+                    &[
+                        ("<div>", true),
+                        ("<div class='c1'>", false),
+                        ("<div id='foo'>", false),
+                        ("<span class='c1'>", true),
+                        ("<span id='foo'>", false),
+                    ],
+                ),
+                (
+                    ":not(div:not(.c1))",
+                    &[
+                        ("<div>", false),
+                        ("<div class='c1'>", true),
+                        ("<span>", true),
+                        ("<span class='c1'>", true),
+                    ],
+                ),
+                (
+                    "div:not(:not(.c1, .c2))",
+                    &[
+                        ("<div>", false),
+                        ("<div class='c1'>", true),
+                        ("<div class='c2'>", true),
+                        ("<div class='c1 c2'>", true),
+                        ("<span class='c1'>", false),
+                    ],
+                ),
+                (
+                    ":not(:not(div.c1))",
+                    &[
+                        ("<div>", false),
+                        ("<div class='c1'>", true),
+                        ("<span class='c1'>", false),
+                    ],
+                ),
+                (
+                    ":not(:not(:not(div.c1)))",
+                    &[
+                        ("<div>", true),
+                        ("<div class='c1'>", false),
+                        ("<span class='c1'>", true),
+                    ],
+                ),
+            ] {
+                assert_generic_expr_matches(selector, encoding, test_cases);
+            }
+
+            // These don't need the attributes
+            for (selector, test_cases) in [
+                (
+                    ":not(div:nth-child(2))",
+                    &[("<div>", true), ("<span>", true)][..],
+                ),
+                (
+                    ":not(:not(div, span))",
+                    &[("<div>", true), ("<span>", true), ("<p>", false)],
+                ),
+                (":not(*|div)", &[("<div>", false), ("<span>", true)]),
+            ] {
+                assert_non_attr_expr_matches_and_negation_reverses_match(
+                    selector, encoding, test_cases,
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn is_and_where_selectors() {
+        for encoding in &ASCII_COMPATIBLE_ENCODINGS {
+            for pseudo_class in ["is", "where"] {
+                for (args, test_cases) in [
+                    (
+                        "(div.c1, #foo)",
+                        &[
+                            ("<div>", false),
+                            ("<div class='c1'>", true),
+                            ("<span class='c1'>", false),
+                            ("<span id='foo'>", true),
+                        ][..],
+                    ),
+                    (
+                        "(div, .c1):not(.c2)",
+                        &[
+                            ("<div>", true),
+                            ("<div class='c2'>", false),
+                            ("<span>", false),
+                            ("<span class='c1'>", true),
+                            ("<span class='c1 c2'>", false),
+                        ],
+                    ),
+                    (
+                        "(:not(div), :is(.c1, .c2))",
+                        &[
+                            ("<div>", false),
+                            ("<div class='c2'>", true),
+                            ("<span>", true),
+                        ],
+                    ),
+                ] {
+                    let selector = format!(":{pseudo_class}{args}");
+                    assert_generic_expr_matches(&selector, encoding, test_cases);
+                }
+
+                // These don't need the attributes
+                assert_non_attr_expr_matches_and_negation_reverses_match(
+                    &format!(":{pseudo_class}(div, span)"),
+                    encoding,
+                    &[("<div>", true), ("<span>", true), ("<p>", false)],
+                );
+            }
         }
     }
 
