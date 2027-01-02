@@ -16,12 +16,33 @@ pub type CompiledLocalNameExpr =
     Box<dyn Fn(&SelectorState<'_>, &LocalName<'_>) -> bool + Send + 'static>;
 /// An expression using the attributes of an element.
 pub type CompiledAttributeExpr =
-    Box<dyn Fn(&SelectorState<'_>, &AttributeMatcher<'_>) -> bool + Send + 'static>;
+    Box<dyn Fn(&SelectorState<'_>, &LocalName<'_>, &AttributeMatcher<'_>) -> bool + Send + 'static>;
 
 #[derive(Default)]
 struct ExprSet {
     pub local_name_exprs: Vec<CompiledLocalNameExpr>,
     pub attribute_exprs: Vec<CompiledAttributeExpr>,
+}
+
+impl ExprSet {
+    /// Adds an expression that matches if the `negated` set as a whole doesn't.
+    fn add_negated(&mut self, negated: Self) {
+        let Self {
+            local_name_exprs,
+            attribute_exprs,
+        } = negated;
+
+        if attribute_exprs.is_empty() {
+            self.local_name_exprs.push(Box::new(move |state, name| {
+                !local_name_exprs.iter().all(|e| e(state, name))
+            }));
+        } else {
+            self.attribute_exprs.push(Box::new(move |state, name, m| {
+                !(local_name_exprs.iter().all(|e| e(state, name))
+                    && attribute_exprs.iter().all(|e| e(state, name, m)))
+            }));
+        }
+    }
 }
 
 pub(crate) struct AttrExprOperands {
@@ -101,9 +122,9 @@ impl Expr<OnAttributesExpr> {
         f: F,
     ) -> CompiledAttributeExpr {
         if negation {
-            Box::new(move |s, a| !f(s, a))
+            Box::new(move |s, _, a| !f(s, a))
         } else {
-            Box::new(f)
+            Box::new(move |s, _, a| f(s, a))
         }
     }
 }
@@ -216,15 +237,15 @@ impl Compiler {
         }
     }
 
-    fn compile_predicate(
+    fn compile_exprs(
         &self,
         Predicate {
             on_tag_name_exprs,
             on_attr_exprs,
+            negated,
         }: Predicate,
-        branch: ExecutionBranch,
         enable_nth_of_type: &mut bool,
-    ) -> Instruction {
+    ) -> ExprSet {
         let mut exprs = ExprSet::default();
 
         for c in on_tag_name_exprs {
@@ -233,11 +254,23 @@ impl Compiler {
         for c in on_attr_exprs {
             c.compile(self.encoding, &mut exprs, enable_nth_of_type);
         }
+        for predicate in negated {
+            exprs.add_negated(self.compile_exprs(predicate, enable_nth_of_type));
+        }
 
+        exprs
+    }
+
+    fn compile_predicate(
+        &self,
+        predicate: Predicate,
+        branch: ExecutionBranch,
+        enable_nth_of_type: &mut bool,
+    ) -> Instruction {
         let ExprSet {
             local_name_exprs,
             attribute_exprs,
-        } = exprs;
+        } = self.compile_exprs(predicate, enable_nth_of_type);
 
         debug_assert!(
             !local_name_exprs.is_empty() || !attribute_exprs.is_empty(),
