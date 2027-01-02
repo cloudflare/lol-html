@@ -19,6 +19,7 @@
 - Fixed `:not()` with compound selectors: `:not(div.foo)` didn't match `<div>` or `<p class="foo">`,
   because `div` and `.foo` were negated separately. Lists in a nested `:not()`, such as
   `:not(:not(.a, .b))`, only matched elements that matched the whole list.
+- Added support for `:is()` and `:where()` with compound selectors.
 
 ## v3.0.3
 

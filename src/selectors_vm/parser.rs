@@ -113,14 +113,14 @@ struct SelectorsParser;
 impl SelectorsParser {
     fn validate_component(
         component: &Component<SelectorImplDescriptor>,
-        inside_any_negation: bool,
+        inside_pseudo_class: bool,
     ) -> Result<(), SelectorError> {
         // NOTE: always use explicit variants in this match, so we
         // get compile-time error if new component types were added to
         // the parser.
         #[deny(clippy::wildcard_enum_match_arm)]
         match component {
-            Component::Combinator(combinator) if inside_any_negation => {
+            Component::Combinator(combinator) if inside_pseudo_class => {
                 // the stack vm can only support positive matches
                 Err(SelectorError::UnsupportedPseudoClassOrElement)
             }
@@ -150,16 +150,16 @@ impl SelectorsParser {
 
             Component::Nth(data) => Self::validate_nth(data),
 
-            Component::Negation(selectors) => Self::validate_selectors(selectors.slice(), true),
+            Component::Negation(selectors)
+            | Component::Is(selectors)
+            | Component::Where(selectors) => Self::validate_selectors(selectors.slice(), true),
 
             // Unsupported
             Component::Empty
             | Component::Part(_)
             | Component::Host(_)
-            | Component::Is(_)
             | Component::Root
             | Component::Scope
-            | Component::Where(_)
             | Component::PseudoElement(_)
             | Component::NonTSPseudoClass(_)
             | Component::Slotted(_) => Err(SelectorError::UnsupportedPseudoClassOrElement),
@@ -189,11 +189,11 @@ impl SelectorsParser {
 
     fn validate_selectors(
         selector_list: &[selectors::parser::Selector<SelectorImplDescriptor>],
-        inside_any_negation: bool,
+        inside_pseudo_class: bool,
     ) -> Result<(), SelectorError> {
         for selector in selector_list {
             for component in selector.iter_raw_match_order() {
-                Self::validate_component(component, inside_any_negation)?;
+                Self::validate_component(component, inside_pseudo_class)?;
             }
         }
         Ok(())
@@ -228,6 +228,15 @@ impl Parser<'_> for SelectorsParser {
     fn parse_nth_child_of(&self) -> bool {
         false
     }
+
+    fn parse_is_and_where(&self) -> bool {
+        true
+    }
+
+    /// Report unsupported selectors in `:is()` and `:where()` instead of ignoring them.
+    fn allow_forgiving_selectors(&self) -> bool {
+        false
+    }
 }
 
 /// Parsed CSS selector.
@@ -259,6 +268,8 @@ impl Parser<'_> for SelectorsParser {
 /// `E:nth-of-type(n)`             | an `E` element, the n-th sibling of its type                                                                                |
 /// `E:first-of-type`              | an `E` element, first sibling of its type                                                                                   |
 /// `E:not(s)`                     | an `E` element that does not match either compound selector `s`                                                             |
+/// `E:is(s1, s2)`                 | an `E` element that matches at least one of the compound selectors `s1` and `s2`                                            |
+/// `E:where(s1, s2)`              | same as `E:is(s1, s2)`                                                                                                      |
 /// `E.warning`                    | an `E` element belonging to the class `warning`                                                                             |
 /// `E#myid`                       | an `E` element with `ID` equal to `"myid"`.                                                                                 |
 /// `E[foo]`                       | an `E` element with a `foo` attribute                                                                                       |

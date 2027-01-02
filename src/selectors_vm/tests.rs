@@ -2056,6 +2056,53 @@ mod compiler {
     }
 
     #[test]
+    fn is_and_where_selectors() {
+        for encoding in &ASCII_COMPATIBLE_ENCODINGS {
+            for pseudo_class in ["is", "where"] {
+                for (args, test_cases) in [
+                    (
+                        "(div.c1, #foo)",
+                        &[
+                            ("<div>", false),
+                            ("<div class='c1'>", true),
+                            ("<span class='c1'>", false),
+                            ("<span id='foo'>", true),
+                        ][..],
+                    ),
+                    (
+                        "(div, .c1):not(.c2)",
+                        &[
+                            ("<div>", true),
+                            ("<div class='c2'>", false),
+                            ("<span>", false),
+                            ("<span class='c1'>", true),
+                            ("<span class='c1 c2'>", false),
+                        ],
+                    ),
+                    (
+                        "(:not(div), :is(.c1, .c2))",
+                        &[
+                            ("<div>", false),
+                            ("<div class='c2'>", true),
+                            ("<span>", true),
+                        ],
+                    ),
+                ] {
+                    let selector = format!(":{pseudo_class}{args}");
+                    assert_generic_expr_matches(&selector, encoding, test_cases);
+                }
+
+                // These don't need the attributes
+                assert_non_attr_expr_matches_and_negation_reverses_match(
+                    &format!(":{pseudo_class}(div, span)"),
+                    encoding,
+                    &[("<div>", true), ("<span>", true), ("<p>", false)],
+                );
+            }
+        }
+    }
+
+    #[test]
     fn multiple_entry_points() {
         assert_entry_points_match(
             &["div", "div.c1.c2", "#foo", ".c1#foo"],

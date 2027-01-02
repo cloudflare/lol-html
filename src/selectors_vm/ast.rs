@@ -221,20 +221,30 @@ where
 impl Predicate {
     #[inline]
     fn add_component(&mut self, component: &Component<SelectorImplDescriptor>) {
-        if let Component::Negation(selectors) = component {
-            for selector in selectors.slice() {
-                let mut predicate = Self::default();
-                for component in selector.iter() {
-                    predicate.add_component(component);
-                }
-                self.add_negated(predicate);
+        match component {
+            Component::Negation(selectors) => return self.add_none_of(selectors.slice()),
+            Component::Is(selectors) | Component::Where(selectors) => {
+                let mut none_match = Self::default();
+                none_match.add_none_of(selectors.slice());
+                return self.add_negated(none_match);
             }
-            return;
+            _ => {}
         }
 
         match Condition::from(component) {
             Condition::OnTagName(e) => add_expr_to_list(&mut self.on_tag_name_exprs, e, false),
             Condition::OnAttributes(e) => add_expr_to_list(&mut self.on_attr_exprs, e, false),
+        }
+    }
+
+    /// Requires that none of the compound `selectors` match.
+    fn add_none_of(&mut self, selectors: &[selectors::parser::Selector<SelectorImplDescriptor>]) {
+        for selector in selectors {
+            let mut predicate = Self::default();
+            for component in selector.iter() {
+                predicate.add_component(component);
+            }
+            self.add_negated(predicate);
         }
     }
 
@@ -885,6 +895,9 @@ mod tests {
         assert_err("[*|Foo=bar]", SelectorError::NamespacedSelector);
         assert_err(".foo()", SelectorError::InvalidClassName);
         assert_err(":not()", SelectorError::EmptySelector);
+        assert_err(":is()", SelectorError::EmptySelector);
+        assert_err(":where(foo,)", SelectorError::EmptySelector);
+        assert_err(":is(foo, svg|img)", SelectorError::NamespacedSelector);
         assert_err("div + span", SelectorError::UnsupportedCombinator('+'));
         assert_err("div ~ span", SelectorError::UnsupportedCombinator('~'));
         assert_err(":nth-child(n of a)", SelectorError::UnexpectedToken);
@@ -919,7 +932,6 @@ mod tests {
             ":indeterminate",
             ":in-range",
             ":invalid",
-            ":is(header)",
             ":lang(en)",
             ":last-child",
             ":last-of-type",
@@ -947,10 +959,14 @@ mod tests {
             ":user-invalid",
             ":valid",
             ":visited",
-            ":where(p)",
             ":not(foo bar)",
             ":not(foo > bar)",
             ":not(* > .x)",
+            ":is(foo bar)",
+            ":is(foo, foo > bar)",
+            ":where(foo bar)",
+            ":is(foo, :hover)",
+            ":not(:is(foo bar))",
         ] {
             assert_err(s, SelectorError::UnsupportedPseudoClassOrElement);
         }
@@ -1036,6 +1052,59 @@ mod tests {
                         on_attr_exprs: vec![Expr {
                             simple_expr: OnAttributesExpr::Class("foo".into()),
                             negation: false, // simplified double negation
+                        }],
+                        ..Default::default()
+                    },
+                    children: vec![],
+                    descendants: vec![],
+                    match_ids: DenseHashSet::from([0]),
+                }],
+                cumulative_node_count: 1,
+            },
+        );
+    }
+
+    #[test]
+    fn is_and_where_selectors() {
+        for selector in ["div:is(.foo)", "div:where(.foo)", ":is(div.foo)"] {
+            assert_ast(
+                &[selector],
+                Ast {
+                    root: vec![AstNode {
+                        predicate: Predicate {
+                            on_tag_name_exprs: vec![Expr {
+                                simple_expr: OnTagNameExpr::LocalName("div".into()),
+                                negation: false,
+                            }],
+                            on_attr_exprs: vec![Expr {
+                                simple_expr: OnAttributesExpr::Class("foo".into()),
+                                negation: false,
+                            }],
+                            ..Default::default()
+                        },
+                        children: vec![],
+                        descendants: vec![],
+                        match_ids: DenseHashSet::from([0]),
+                    }],
+                    cumulative_node_count: 1,
+                },
+            );
+        }
+
+        // `a` or `b` is the same as not (not `a` and not `b`)
+        assert_ast(
+            &[":is(a, b)"],
+            Ast {
+                root: vec![AstNode {
+                    predicate: Predicate {
+                        negated: vec![Predicate {
+                            on_tag_name_exprs: ["a", "b"]
+                                .map(|name| Expr {
+                                    simple_expr: OnTagNameExpr::LocalName(name.into()),
+                                    negation: true,
+                                })
+                                .into(),
+                            ..Default::default()
                         }],
                         ..Default::default()
                     },
