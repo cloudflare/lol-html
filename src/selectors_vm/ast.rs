@@ -201,10 +201,13 @@ where
     }
 }
 
+/// Matches if all the expressions match, and none of the `negated` predicates do.
 #[derive(PartialEq, Eq, Debug, Default)]
 pub(crate) struct Predicate {
     pub on_tag_name_exprs: Vec<Expr<OnTagNameExpr>>,
     pub on_attr_exprs: Vec<Expr<OnAttributesExpr>>,
+    /// Negations that can't be simplified to a negated expression, e.g. `:not(div.foo)`.
+    pub negated: Vec<Self>,
 }
 
 #[inline]
@@ -217,29 +220,50 @@ where
 
 impl Predicate {
     #[inline]
-    fn add_component(&mut self, component: &Component<SelectorImplDescriptor>, negation: bool) {
+    fn add_component(&mut self, component: &Component<SelectorImplDescriptor>) {
+        if let Component::Negation(selectors) = component {
+            for selector in selectors.slice() {
+                let mut predicate = Self::default();
+                for component in selector.iter() {
+                    predicate.add_component(component);
+                }
+                self.add_negated(predicate);
+            }
+            return;
+        }
+
         match Condition::from(component) {
-            Condition::OnTagName(e) => add_expr_to_list(&mut self.on_tag_name_exprs, e, negation),
-            Condition::OnAttributes(e) => add_expr_to_list(&mut self.on_attr_exprs, e, negation),
+            Condition::OnTagName(e) => add_expr_to_list(&mut self.on_tag_name_exprs, e, false),
+            Condition::OnAttributes(e) => add_expr_to_list(&mut self.on_attr_exprs, e, false),
         }
     }
 
-    fn add_selector_components(
-        &mut self,
-        selector: &selectors::parser::Selector<SelectorImplDescriptor>,
-        negation: bool,
-    ) {
-        for component in selector.iter() {
-            match component {
-                Component::Negation(nested_selectors) => {
-                    for nested_selector in nested_selectors.slice() {
-                        self.add_selector_components(nested_selector, !negation);
-                    }
-                }
-                _ => {
-                    self.add_component(component, negation);
+    /// Requires that the `predicate` as a whole doesn't match.
+    fn add_negated(&mut self, mut predicate: Self) {
+        match (
+            &mut *predicate.on_tag_name_exprs,
+            &mut *predicate.on_attr_exprs,
+            &*predicate.negated,
+        ) {
+            // A negation of a single expression
+            ([expr], [], []) => {
+                expr.negation = !expr.negation;
+                self.on_tag_name_exprs
+                    .append(&mut predicate.on_tag_name_exprs);
+            }
+            ([], [expr], []) => {
+                expr.negation = !expr.negation;
+                self.on_attr_exprs.append(&mut predicate.on_attr_exprs);
+            }
+            // A double negation
+            ([], [], [_]) => {
+                for mut inner in predicate.negated {
+                    self.on_tag_name_exprs.append(&mut inner.on_tag_name_exprs);
+                    self.on_attr_exprs.append(&mut inner.on_attr_exprs);
+                    self.negated.append(&mut inner.negated);
                 }
             }
+            _ => self.negated.push(predicate),
         }
     }
 }
@@ -320,12 +344,7 @@ impl Ast {
                     Component::Combinator(Combinator::Descendant) => {
                         host_and_switch_branch_vec!(descendants);
                     }
-                    Component::Negation(ss) => {
-                        for s in ss.slice() {
-                            predicate.add_selector_components(s, true);
-                        }
-                    }
-                    _ => predicate.add_component(component, false),
+                    _ => predicate.add_component(component),
                 }
             }
 
@@ -602,6 +621,7 @@ mod tests {
                                 negation: false,
                             },
                         ],
+                        ..Default::default()
                     },
                     children: vec![],
                     descendants: vec![],
@@ -1017,6 +1037,7 @@ mod tests {
                             simple_expr: OnAttributesExpr::Class("foo".into()),
                             negation: false, // simplified double negation
                         }],
+                        ..Default::default()
                     },
                     children: vec![],
                     descendants: vec![],

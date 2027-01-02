@@ -16,8 +16,8 @@ div.stub > *|l > *:not(|p) { background-color : red }</style>
 <p>This paragraph should have a green background</p>
 <p xmlns="http://www.example.org/b">This paragraph should have a green background</p>
 <l xmlns="http://www.example.org/b">
-<p xmlns="">This paragraph should have a
-                green background</p>
+<!--[ELEMENT('div.stub > *|l > *:not(|p)')]--><p xmlns=""><!--[TEXT('div.stub > *|l > *:not(|p)')]-->This paragraph should have a
+                green background<!--[/TEXT('div.stub > *|l > *:not(|p)')]--></p><!--[/ELEMENT('div.stub > *|l > *:not(|p)')]-->
 </l>
 <p xmlns="http://www.example.org/a">This paragraph should have a green background</p>
 </div>

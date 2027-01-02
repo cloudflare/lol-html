@@ -329,9 +329,11 @@ where
         ctx: &mut ExecutionCtx<'_, E>,
     ) {
         let state = self.stack.build_state(&ctx.stack_item.local_name);
-        if let Some(branch) =
-            self.program.instructions[addr].complete_exec_with_attrs(&state, attr_matcher)
-        {
+        if let Some(branch) = self.program.instructions[addr].complete_exec_with_attrs(
+            &state,
+            &ctx.stack_item.local_name,
+            attr_matcher,
+        ) {
             ctx.add_execution_branch(branch);
         }
     }
